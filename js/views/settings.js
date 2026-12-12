@@ -1,5 +1,5 @@
 import { h, pageHead, confirmDialog, toast } from '../ui.js';
-import { getClientId, setClientId, logout, redirectUri } from '../auth.js';
+import { getClientId, setClientId, logout, redirectUri, clientIdBuiltIn } from '../auth.js';
 import { getMe, invalidate } from '../store.js';
 
 export async function render(root) {
@@ -25,7 +25,7 @@ export async function render(root) {
       h('h2', {}, 'Developer app'),
       h('p', { class: 'muted small' }, 'Client ID: ', h('code', {}, getClientId())),
       h('p', { class: 'muted small' }, 'Redirect URI for this address: ', h('code', {}, redirectUri())),
-      h('button', { class: 'btn', onclick: async () => {
+      !clientIdBuiltIn() && h('button', { class: 'btn', onclick: async () => {
         if (await confirmDialog('Change Client ID?', 'You will need to log in again.', 'Change')) { setClientId(''); logout(); location.hash = ''; location.reload(); }
       } }, 'Change Client ID')),
     h('p', { class: 'small faint' }, 'Music data and artwork from Spotify. Encore is a personal project and is not made by or affiliated with Spotify.'));

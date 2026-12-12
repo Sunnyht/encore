@@ -1,9 +1,9 @@
 // Caches the app's own files so it opens instantly and works like an installed app.
 // Spotify data is never cached here.
-const CACHE = 'encore-v1';
+const CACHE = 'encore-v2';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/auth.js', 'js/api.js', 'js/store.js', 'js/ui.js', 'js/sources.js', 'js/visuals.js',
+  'js/app.js', 'js/auth.js', 'js/config.js', 'js/api.js', 'js/store.js', 'js/ui.js', 'js/sources.js', 'js/visuals.js',
   'js/views/player.js', 'js/views/maker.js', 'js/views/shuffle.js', 'js/views/stats.js', 'js/views/cleanup.js', 'js/views/settings.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];

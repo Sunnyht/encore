@@ -1,4 +1,5 @@
 // Spotify login using Authorization Code with PKCE (no server or secret needed).
+import { CLIENT_ID } from './config.js';
 const AUTH_KEY = 'encore.auth';
 const CLIENT_KEY = 'encore.clientId';
 const PKCE_KEY = 'encore.pkce';
@@ -23,8 +24,9 @@ export function redirectUri() {
   return new URL('./', location.href).href;
 }
 
-export const getClientId = () => localStorage.getItem(CLIENT_KEY) || '';
-export const setClientId = (id) => localStorage.setItem(CLIENT_KEY, id.trim());
+export const getClientId = () => localStorage.getItem(CLIENT_KEY) || CLIENT_ID;
+export const clientIdBuiltIn = () => !!CLIENT_ID;
+export const setClientId = (id) => (id.trim() ? localStorage.setItem(CLIENT_KEY, id.trim()) : localStorage.removeItem(CLIENT_KEY));
 
 function getAuth() {
   try { return JSON.parse(localStorage.getItem(AUTH_KEY)); } catch { return null; }
@@ -62,7 +64,12 @@ async function tokenRequest(body) {
     body: new URLSearchParams({ client_id: getClientId(), ...body }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error_description || data.error || `Login failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(data.error_description || data.error || `Login failed (${res.status})`);
+    // Only these mean the saved login is truly dead. Anything else is temporary.
+    err.revoked = data.error === 'invalid_grant' || data.error === 'invalid_client';
+    throw err;
+  }
   const prev = getAuth() || {};
   const auth = {
     access: data.access_token,
@@ -94,13 +101,36 @@ export async function handleCallback() {
   return true;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function refresh(auth) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await tokenRequest({ grant_type: 'refresh_token', refresh_token: auth.refresh });
+    } catch (e) {
+      if (e.revoked) {
+        // Another open copy of the app may have just refreshed and replaced the token.
+        const latest = getAuth();
+        if (latest?.refresh && latest.refresh !== auth.refresh) {
+          if (Date.now() < latest.exp) return latest;
+          auth = latest;
+          continue;
+        }
+        logout();
+        throw new Error('Your Spotify login expired. Please log in again.');
+      }
+      // Network trouble (e.g. the phone just woke up): wait and retry, but keep the login.
+      if (attempt >= 3) throw new Error('Can’t reach Spotify right now. Check your connection and try again.');
+      await sleep(1000 * 2 ** attempt);
+    }
+  }
+}
+
 let refreshing = null;
 export async function getToken(force = false) {
   const auth = getAuth();
   if (!auth?.refresh) return null;
   if (!force && auth.access && Date.now() < auth.exp) return auth.access;
-  refreshing ||= tokenRequest({ grant_type: 'refresh_token', refresh_token: auth.refresh })
-    .catch((e) => { logout(); throw e; })
-    .finally(() => { refreshing = null; });
+  refreshing ||= refresh(auth).finally(() => { refreshing = null; });
   return (await refreshing).access;
 }

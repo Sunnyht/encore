@@ -1,5 +1,5 @@
 import { h, clear, icon, toastError, loading } from './ui.js';
-import { getClientId, setClientId, isLoggedIn, login, handleCallback, redirectUri } from './auth.js';
+import { getClientId, setClientId, isLoggedIn, login, handleCallback, redirectUri, clientIdBuiltIn } from './auth.js';
 
 const ROUTES = {
   player: { label: 'Player', icon: 'player', load: () => import('./views/player.js') },
@@ -85,11 +85,13 @@ function renderLogin() {
     h('h1', {}, 'Connect Spotify'),
     h('p', { class: 'sub' }, 'Log in to use your custom player, playlist maker, stats, smart shuffle and library cleanup.'),
     h('button', { class: 'btn primary', onclick: () => login().catch(toastError) }, 'Log in with Spotify'),
-    h('p', { class: 'small faint', style: { marginTop: '18px' } },
+    !clientIdBuiltIn() && h('p', { class: 'small faint', style: { marginTop: '18px' } },
       'Wrong Client ID? ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); setClientId(''); route(); } }, 'Change it'))));
 }
 
 async function start() {
+  // Ask the browser not to clear Encore's saved login when the phone is low on space.
+  navigator.storage?.persist?.().catch(() => {});
   try { await handleCallback(); } catch (e) { toastError(e); }
   window.addEventListener('hashchange', route);
   route();
