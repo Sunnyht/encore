@@ -1,76 +1,197 @@
-import { h, clear, icon, fmtTime, artistNames, trackImage, sheet, toast, toastError, loading, trackRow } from '../ui.js';
+import { h, clear, icon, fmtTime, artistNames, trackImage, sheet, toast, toastError, loading, trackRow, chips } from '../ui.js';
 import * as S from '../api.js';
 import { pref, setPref } from '../store.js';
-import { Visualizer, THEMES, extractPalette } from '../visuals.js';
+import { Visualizer, STYLES, GROUPS, defaultLook, extractPalette, rgbToHex } from '../visuals.js';
+import * as L from '../looks.js';
 
 const deviceIcon = (type = '') => /smartphone|tablet/i.test(type) ? 'phone' : /computer/i.test(type) ? 'laptop' : 'speaker';
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+const waitFor = (cond, ms) => new Promise((resolve) => {
+  const start = performance.now();
+  (function check() { if (cond() || performance.now() - start > ms) resolve(); else setTimeout(check, 60); })();
+});
 
 export function render(root) {
   root.className = 'view full';
   let state = null;          // last /me/player response
   let fetchedAt = 0;
   let trackId = null;
-  let seeking = null;        // fraction while dragging
+  let artistId = null;
+  let seeking = null;        // fraction while dragging the seek bar
   let liked = null;
+  let wasPlaying = false;
   let destroyed = false;
   let pollTimer = null;
+  let baseLook = L.currentLook(); // your chosen look
+  let look = baseLook;            // the look showing right now (may be an artist's look)
 
+  // ---------- DOM ----------
   const canvas = h('canvas', { class: 'vis' });
-  const art = h('img', { class: 'p-art', alt: '' });
+  const stage = h('div', { class: 'p-stage' });
+  const art = h('img', { class: 'p-art', alt: '', draggable: 'false' });
   const title = h('div', { class: 'p-title' }, ' ');
   const artist = h('div', { class: 'p-artist' }, ' ');
-  const heart = h('button', { class: 'iconbtn heart', title: 'Save to Liked Songs', style: { color: 'white' }, onclick: toggleLike }, icon('heart'));
+  const heart = h('button', { class: 'p-icon heart p-fade', title: 'Save to Liked Songs', onclick: toggleLike }, icon('heart'));
+  const info = h('div', { class: 'p-info' }, h('div', { class: 'meta' }, title, artist), heart);
   const fill = h('div', { class: 'fill' });
   const knob = h('div', { class: 'knob' });
   const bar = h('div', { class: 'bar' }, fill, knob);
   const tNow = h('span', {}, '0:00');
   const tEnd = h('span', {}, '0:00');
   const btnShuffle = h('button', { class: 'small off', title: 'Shuffle', onclick: () => { const want = !state?.shuffle_state; act(() => S.setShuffle(want), (s) => { s.shuffle_state = want; }); } }, icon('shuffle'));
-  const btnPrev = h('button', { title: 'Previous', onclick: () => act(S.previous) }, icon('prev'));
+  const btnPrev = h('button', { title: 'Previous', onclick: () => swipe('prev') }, icon('prev'));
   const btnPlay = h('button', { class: 'play', title: 'Play', onclick: togglePlay }, icon('play'));
-  const btnNext = h('button', { title: 'Next', onclick: () => act(S.next) }, icon('next'));
+  const btnNext = h('button', { title: 'Next', onclick: () => swipe('next') }, icon('next'));
   const btnRepeat = h('button', { class: 'small off', title: 'Repeat', onclick: cycleRepeat }, icon('repeat'));
-  const devicePill = h('button', { class: 'pill glass', onclick: openDevices }, icon('speaker'), h('span', {}, 'Devices'));
-  const idle = h('div', { class: 'p-idle', style: { display: 'none' } },
+  const deviceBtn = h('button', { class: 'p-device', onclick: openDevices }, icon('speaker'), h('span', {}, 'Devices'));
+  const idle = h('div', { class: 'p-idle', style: { display: 'none' } }, h('div', {},
     h('h2', {}, 'Nothing playing'),
     h('p', { class: 'sub', style: { color: 'rgba(255,255,255,.75)' } }, 'Start a song in Spotify on any device, or pick a device to play on.'),
     h('div', { class: 'row', style: { justifyContent: 'center' } },
       h('button', { class: 'btn primary', onclick: openDevices }, 'Pick a device'),
-      h('a', { class: 'btn', href: 'https://open.spotify.com', target: '_blank', rel: 'noopener' }, 'Open Spotify')));
-  const main = h('div', { class: 'p-main' },
-    art,
-    h('div', { class: 'p-info' }, h('div', { class: 'meta' }, title, artist), heart),
-    h('div', { class: 'p-seek' }, bar, h('div', { class: 'times' }, tNow, tEnd)),
-    h('div', { class: 'p-controls' }, btnShuffle, btnPrev, btnPlay, btnNext, btnRepeat),
-    h('div', { class: 'p-bottom' },
-      devicePill,
-      h('div', { class: 'row', style: { gap: '8px' } },
-        h('button', { class: 'pill glass', onclick: openQueue }, icon('queue'), 'Up next'),
-        h('button', { class: 'pill glass', onclick: openThemes }, icon('palette'), 'Look'))));
-  const el = h('div', { class: 'player' },
-    canvas, h('div', { class: 'scrim' }),
-    h('div', { class: 'p-top' }, h('div', { style: { fontWeight: 700, fontSize: '13px', letterSpacing: '.08em', textTransform: 'uppercase', color: 'rgba(255,255,255,.7)' } }, 'Now playing'),
-      h('a', { class: 'icon-link', href: '#/settings', style: { color: 'white' }, title: 'Settings' }, icon('gear'))),
-    idle, main);
+      h('a', { class: 'btn', href: 'https://open.spotify.com', target: '_blank', rel: 'noopener' }, 'Open Spotify'))));
+  const layout = h('div', { class: 'p-layout' },
+    h('div', { class: 'p-top p-fade' }, deviceBtn,
+      h('div', { class: 'icons' },
+        h('button', { class: 'p-icon', title: 'Up next', onclick: openQueue }, icon('queue')),
+        h('button', { class: 'p-icon', title: 'Looks', onclick: openLooks }, icon('palette')),
+        h('a', { class: 'p-icon', href: '#/settings', title: 'Settings' }, icon('gear')))),
+    h('div', { class: 'p-center' }, art),
+    h('div', { class: 'p-bottom' }, info,
+      h('div', { class: 'p-seek' }, bar, h('div', { class: 'times' }, tNow, tEnd)),
+      h('div', { class: 'p-controls p-fade' }, btnShuffle, btnPrev, btnPlay, btnNext, btnRepeat)));
+  const el = h('div', { class: 'player ui' }, canvas, h('div', { class: 'scrim' }), stage, layout, idle);
   root.append(el);
 
-  const vis = new Visualizer(canvas, { theme: pref('theme', 'aura') });
-  applyTheme(vis.theme);
+  const vis = new Visualizer(canvas, { look });
 
-  // ---------- layout helpers ----------
+  // ---------- looks ----------
+  const isInteractive = () => STYLES[look.style]?.group === 'interactive';
+  function applyLook(l, { persist = false } = {}) {
+    look = { ...defaultLook(l.style), ...l };
+    vis.setLook(look);
+    const owns = STYLES[look.style]?.ownsArt;
+    art.classList.toggle('hidden', owns || look.cover === 'hidden');
+    art.classList.toggle('small', !owns && look.cover === 'small');
+    if (persist) { L.setCurrentLook(look); baseLook = look; }
+    requestAnimationFrame(updateAnchor);
+    setTimeout(updateAnchor, 400);
+    scheduleHide();
+  }
+
   function updateAnchor() {
-    const a = art.getBoundingClientRect();
     const c = canvas.getBoundingClientRect();
-    if (!a.width || main.style.display === 'none') { vis.anchor = null; return; }
+    const a = art.getBoundingClientRect();
+    if (!a.width || art.classList.contains('hidden') || !state?.item) {
+      // Styles that draw their own cover still centre it where the art would be.
+      const center = layout.querySelector('.p-center').getBoundingClientRect();
+      vis.anchor = center.height ? { x: center.left - c.left + center.width / 2, y: center.top - c.top + center.height / 2, r: Math.min(center.width, center.height) * 0.36 } : null;
+      return;
+    }
     vis.anchor = { x: a.left - c.left + a.width / 2, y: a.top - c.top + a.height / 2, r: a.width / 2 };
   }
   const ro = new ResizeObserver(updateAnchor);
   ro.observe(el);
-  function applyTheme(t) {
-    vis.setTheme(t);
-    art.classList.toggle('hide', t === 'vinyl');
-    art.style.borderRadius = t === 'pulse' ? '50%' : '';
-    requestAnimationFrame(updateAnchor);
+
+  // ---------- controls that fade away ----------
+  let uiTimer;
+  function setUI(on) {
+    el.classList.toggle('ui', on);
+    document.body.classList.toggle('immersive', !on);
+  }
+  function scheduleHide() {
+    clearTimeout(uiTimer);
+    if (look.controls === 'always') return setUI(true);
+    uiTimer = setTimeout(() => { if (state?.item && state.is_playing && look.controls !== 'always') setUI(false); }, 4000);
+  }
+  function showUI() { setUI(true); scheduleHide(); }
+  layout.addEventListener('pointerdown', () => { if (el.classList.contains('ui')) scheduleHide(); });
+
+  // ---------- gestures ----------
+  // swipe ←/→ skip · swipe ↑ looks · swipe ↓ hide controls · tap controls · double-tap play/pause
+  let g = null, lastTap = 0, tapTimer;
+  const rel = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  function dragFeedback(dx, snap) {
+    for (const node of [art, info]) {
+      node.style.transition = snap ? 'transform .25s ease' : 'none';
+      node.style.transform = dx ? `translateX(${dx}px)${node === art ? ` rotate(${dx * 0.02}deg)` : ''}` : '';
+    }
+  }
+  stage.addEventListener('pointerdown', (e) => {
+    try { stage.setPointerCapture(e.pointerId); } catch {}
+    const [x, y] = rel(e);
+    g = { x0: e.clientX, y0: e.clientY, t0: performance.now(), grabbed: vis.pointerDown(x, y), moved: false, horiz: false };
+    vis.pointerMove(x, y, true);
+  });
+  stage.addEventListener('pointermove', (e) => {
+    const [x, y] = rel(e);
+    vis.pointerMove(x, y, !!g);
+    if (!g || g.grabbed) return;
+    const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+    if (!g.moved && Math.hypot(dx, dy) > 10) { g.moved = true; g.horiz = Math.abs(dx) > Math.abs(dy); }
+    if (g.moved && g.horiz && !isInteractive() && state?.item) dragFeedback(dx * 0.9);
+  });
+  stage.addEventListener('pointerup', (e) => {
+    const [x, y] = rel(e);
+    vis.pointerUp(x, y);
+    if (!g) return;
+    const gg = g; g = null;
+    if (gg.grabbed) return;
+    const dx = e.clientX - gg.x0, dy = e.clientY - gg.y0, dt = Math.max(1, performance.now() - gg.t0);
+    const fast = Math.abs(dx) / dt > 0.5;
+    if (gg.moved && gg.horiz && state?.item) {
+      const enough = isInteractive() ? Math.abs(dx) > 110 && fast : Math.abs(dx) > 80 || (fast && Math.abs(dx) > 40);
+      if (enough) return swipe(dx < 0 ? 'next' : 'prev');
+      return dragFeedback(0, true);
+    }
+    if (gg.moved && dy < -70) return openLooks();
+    if (gg.moved && dy > 90 && look.controls !== 'always') return setUI(false);
+    if (!gg.moved && dt < 400) onTap(x, y);
+  });
+  stage.addEventListener('pointercancel', () => { g = null; dragFeedback(0, true); });
+
+  function onTap(x, y) {
+    vis.tap(x, y);
+    const now = performance.now();
+    if (now - lastTap < 300) { // double tap
+      clearTimeout(tapTimer); lastTap = 0;
+      togglePlay(); showUI();
+      return;
+    }
+    lastTap = now;
+    tapTimer = setTimeout(() => {
+      if (isInteractive() || !el.classList.contains('ui')) showUI();
+      else if (look.controls !== 'always') setUI(false);
+    }, 300);
+  }
+
+  async function swipe(dir) {
+    if (!state?.item) return;
+    const sign = dir === 'next' ? -1 : 1;
+    for (const node of [art, info]) { node.style.transition = 'transform .2s ease-in, opacity .2s ease-in'; node.style.transform = `translateX(${sign * 110}vw)`; node.style.opacity = '0'; }
+    navigator.vibrate?.(8);
+    const before = trackId;
+    act(dir === 'next' ? S.next : S.previous);
+    await waitFor(() => trackId !== before, 1300);
+    for (const node of [art, info]) { node.style.transition = 'none'; node.style.transform = `translateX(${-sign * 50}vw)`; }
+    await nextFrame();
+    for (const node of [art, info]) { node.style.transition = 'transform .32s cubic-bezier(.2,.8,.2,1), opacity .32s'; node.style.transform = ''; node.style.opacity = ''; }
+  }
+
+  const onKey = (e) => {
+    if (e.target.closest?.('input, textarea, select') || document.querySelector('.sheet')) return;
+    if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+    else if (e.key === 'ArrowRight') swipe('next');
+    else if (e.key === 'ArrowLeft') swipe('prev');
+    else if (e.key.toLowerCase() === 'l') openLooks();
+  };
+  document.addEventListener('keydown', onKey);
+
+  if (!pref('playerHint', false)) {
+    const hint = h('div', { class: 'p-hint' }, 'Swipe ← → to skip', h('br'), 'Double-tap to play or pause', h('br'), 'Swipe ↑ to change the look', h('br'), 'Tap to show or hide controls');
+    el.append(hint);
+    setTimeout(() => { hint.style.opacity = '0'; setTimeout(() => hint.remove(), 600); }, 5000);
+    setPref('playerHint', true);
   }
 
   // ---------- polling ----------
@@ -79,7 +200,7 @@ export function render(root) {
     try {
       const s = await S.playerState();
       if (destroyed) return;
-      state = s && s.item ? s : (s && s.device ? s : null);
+      state = s && (s.item || s.device) ? s : null;
       fetchedAt = performance.now();
       draw();
     } catch (e) {
@@ -99,9 +220,9 @@ export function render(root) {
   function draw() {
     const item = state?.item;
     idle.style.display = item ? 'none' : '';
-    main.style.display = item ? '' : 'none';
+    layout.style.display = item ? '' : 'none';
     vis.setPlaying(!!state?.is_playing);
-    if (!item) { vis.anchor = null; return; }
+    if (!item) { setUI(true); return; }
     if (item.id !== trackId) {
       trackId = item.id;
       const big = trackImage(item, 'large');
@@ -109,9 +230,16 @@ export function render(root) {
       title.textContent = item.name;
       artist.textContent = artistNames(item);
       tEnd.textContent = fmtTime(item.duration_ms);
-      extractPalette(big).then((p) => vis.setPalette(p));
+      extractPalette(big).then((p) => vis.setAlbumPalette(p));
       vis.setImage(big);
       checkLiked(item);
+      const a = item.artists?.[0]?.id || null;
+      if (a !== artistId) {
+        artistId = a;
+        const special = a && L.artistLooks()[a];
+        const want = special || baseLook;
+        if (want.id !== look.id || JSON.stringify(want) !== JSON.stringify(look)) applyLook(want);
+      }
       requestAnimationFrame(updateAnchor);
     }
     clear(btnPlay, icon(state.is_playing ? 'pause' : 'play'));
@@ -120,8 +248,11 @@ export function render(root) {
     btnShuffle.className = `small ${state.shuffle_state ? 'on' : 'off'}`;
     btnRepeat.className = `small ${state.repeat_state !== 'off' ? 'on' : 'off'}`;
     clear(btnRepeat, icon(state.repeat_state === 'track' ? 'repeat1' : 'repeat'));
-    const d = state.device;
-    clear(devicePill, icon(deviceIcon(d?.type)), h('span', {}, d?.name || 'Devices'));
+    clear(deviceBtn, icon(deviceIcon(state.device?.type)), h('span', {}, state.device?.name || 'Devices'));
+    // Paused: keep controls up. Just started playing: start the fade-away timer once.
+    if (!state.is_playing) { clearTimeout(uiTimer); setUI(true); }
+    else if (!wasPlaying && el.classList.contains('ui')) scheduleHide();
+    wasPlaying = state.is_playing;
   }
 
   function progress() {
@@ -140,13 +271,14 @@ export function render(root) {
       fill.style.width = `${frac * 100}%`;
       knob.style.left = `${frac * 100}%`;
       tNow.textContent = fmtTime(frac * dur);
+      vis.setProgress(frac);
     }
     raf = requestAnimationFrame(tick);
   })();
 
   // ---------- seeking ----------
   const fracAt = (e) => { const r = bar.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
-  bar.addEventListener('pointerdown', (e) => { if (!state?.item) return; bar.setPointerCapture(e.pointerId); seeking = fracAt(e); });
+  bar.addEventListener('pointerdown', (e) => { if (!state?.item) return; try { bar.setPointerCapture(e.pointerId); } catch {} seeking = fracAt(e); showUI(); });
   bar.addEventListener('pointermove', (e) => { if (seeking !== null) seeking = fracAt(e); });
   bar.addEventListener('pointerup', () => {
     if (seeking === null) return;
@@ -158,7 +290,7 @@ export function render(root) {
   // ---------- actions ----------
   async function act(fn, optimistic) {
     if (!state) return openDevices();
-    if (optimistic) { optimistic(state); state.progress_ms = progress(); fetchedAt = performance.now(); draw(); }
+    if (optimistic) { state.progress_ms = progress(); fetchedAt = performance.now(); optimistic(state); draw(); }
     try { await fn(); }
     catch (e) { toast(S.playerError(e), 'error'); }
     setTimeout(poll, 450);
@@ -166,7 +298,7 @@ export function render(root) {
   function togglePlay() {
     if (!state) return openDevices();
     const playing = state.is_playing;
-    act(() => (playing ? S.pause() : S.play()), (s) => { s.progress_ms = progress(); s.is_playing = !playing; });
+    act(() => (playing ? S.pause() : S.play()), (s) => { s.is_playing = !playing; });
   }
   function cycleRepeat() {
     const nextState = { off: 'context', context: 'track', track: 'off' }[state?.repeat_state || 'off'];
@@ -193,7 +325,105 @@ export function render(root) {
     } catch (e) { heart.classList.toggle('on', liked); toastError(e); }
   }
 
-  // ---------- sheets ----------
+  // ---------- looks tray ----------
+  function openLooks() {
+    const minis = [];
+    const tiles = [];
+    const mapped = artistId && L.artistLooks()[artistId];
+    const tile = (l) => {
+      const c = h('canvas');
+      const t = h('button', { class: `look-tile ${l.id === look.id ? 'on' : ''}`, onclick: () => {
+        if (artistId && L.artistLooks()[artistId]) { L.setArtistLook(artistId, l); applyLook(l); }
+        else applyLook(l, { persist: true });
+        tiles.forEach((x) => x.classList.toggle('on', x === t));
+      } }, c, h('span', {}, l.name));
+      tiles.push(t);
+      requestAnimationFrame(() => {
+        if (!c.isConnected) return;
+        const m = new Visualizer(c, { mini: true, look: l });
+        m.setAlbumPalette(vis.albumPalette);
+        m.useImage(vis.img);
+        minis.push(m);
+      });
+      return t;
+    };
+    const saved = L.savedLooks();
+    const artistName = state?.item?.artists?.[0]?.name;
+    const artistToggle = artistId && h('label', { class: 'check', style: { marginTop: '14px' } },
+      h('input', { type: 'checkbox', checked: !!mapped, onchange: (e) => {
+        L.setArtistLook(artistId, e.target.checked ? look : null);
+        if (!e.target.checked) applyLook(baseLook);
+        toast(e.target.checked ? `This look will show for ${artistName}` : `${artistName} will use your usual look`);
+      } }),
+      `Always use this look for ${artistName}`);
+    const close = sheet('Looks', h('div', {},
+      saved.length > 0 && [h('h4', {}, 'Your looks'), h('div', { class: 'looks-row' }, saved.map(tile))],
+      GROUPS.map(([g, label]) => [h('h4', {}, label), h('div', { class: 'looks-row' }, L.builtinLooks().filter((l) => STYLES[l.style].group === g).map(tile))]),
+      artistToggle,
+      h('div', { class: 'row', style: { marginTop: '14px' } },
+        h('button', { class: 'btn primary', onclick: () => { close(); openEditor(); } }, 'Customize this look'))),
+    () => minis.forEach((m) => m.destroy()), { clear: true });
+  }
+
+  // ---------- look editor ----------
+  function openEditor() {
+    const original = look;
+    let saved = false;
+    const draft = { ...look, colors: Array.isArray(look.colors) ? [...look.colors] : 'album' };
+    const isCustom = draft.id.startsWith('custom:');
+    if (!isCustom) draft.name = `My ${STYLES[draft.style].label}`;
+    const body = h('div');
+    const live = () => applyLook(draft);
+
+    function drawEditor() {
+      const st = STYLES[draft.style];
+      const styleSel = h('select', { onchange: (e) => { draft.style = e.target.value; live(); drawEditor(); } },
+        GROUPS.map(([g, label]) => h('optgroup', { label }, Object.entries(STYLES).filter(([, s]) => s.group === g).map(([k, s]) => h('option', { value: k }, s.label)))));
+      styleSel.value = draft.style;
+      const custom = Array.isArray(draft.colors);
+      const swatches = custom && h('div', { class: 'swatches' }, draft.colors.map((c, i) =>
+        h('input', { type: 'color', value: c, oninput: (e) => { draft.colors[i] = e.target.value; live(); } })));
+      const slider = (key, min, max, label) => h('div', { class: 'slider-row' }, label,
+        h('input', { type: 'range', min, max, step: 0.05, value: draft[key], oninput: (e) => { draft[key] = Number(e.target.value); live(); } }));
+      clear(body,
+        h('label', { class: 'field' }, 'Name', h('input', { type: 'text', value: draft.name, oninput: (e) => { draft.name = e.target.value; } })),
+        h('h4', {}, 'Style'), styleSel,
+        st.note && h('p', { class: 'small faint', style: { margin: '6px 0 0' } }, st.note),
+        h('h4', {}, 'Colours'),
+        chips([['album', 'From the album'], ['custom', 'Pick my own']], custom ? 'custom' : 'album', (v) => {
+          draft.colors = v === 'custom' ? vis.albumPalette.map(rgbToHex) : 'album';
+          live(); drawEditor();
+        }),
+        swatches && h('div', { style: { marginTop: '10px' } }, swatches),
+        h('h4', {}, 'Motion'),
+        slider('speed', 0.2, 2.5, 'Speed'),
+        slider('intensity', 0.3, 1.6, 'Intensity'),
+        h('h4', {}, 'Album cover'),
+        st.ownsArt ? h('p', { class: 'small muted', style: { margin: 0 } }, 'This style draws the cover itself.')
+          : chips([['large', 'Large'], ['small', 'Small'], ['hidden', 'Hidden']], draft.cover, (v) => { draft.cover = v; live(); }),
+        h('h4', {}, 'Controls'),
+        chips([['auto', 'Fade away while playing'], ['always', 'Always show']], draft.controls, (v) => { draft.controls = v; live(); }),
+        h('div', { class: 'row', style: { marginTop: '18px' } },
+          h('button', { class: 'btn primary', onclick: () => {
+            const l = L.saveLook({ ...draft, id: isCustom ? draft.id : undefined, name: draft.name.trim() || 'My look' });
+            saved = true;
+            if (artistId && L.artistLooks()[artistId]) { L.setArtistLook(artistId, l); applyLook(l); } else applyLook(l, { persist: true });
+            toast(isCustom ? 'Look updated' : 'Look saved');
+            closeSheet();
+          } }, isCustom ? 'Save changes' : 'Save as new look'),
+          isCustom && h('button', { class: 'btn danger', onclick: () => {
+            L.deleteLook(draft.id);
+            saved = true;
+            applyLook(defaultLook('drift'), { persist: true });
+            toast('Look deleted');
+            closeSheet();
+          } }, 'Delete')));
+    }
+    drawEditor();
+    const closeSheet = sheet('Customize look', body, () => { if (!saved) applyLook(original); }, { clear: true });
+  }
+
+  // ---------- devices & queue ----------
   async function openDevices() {
     const body = h('div', {}, loading('Looking for devices…'));
     sheet('Play on', body);
@@ -222,38 +452,18 @@ export function render(root) {
     } catch (e) { clear(body, h('p', { class: 'muted' }, S.playerError(e))); }
   }
 
-  function openThemes() {
-    const minis = [];
-    const grid = h('div', { class: 'theme-grid' });
-    const drawGrid = () => clear(grid, THEMES.map(([key, label]) => {
-      const c = h('canvas');
-      const opt = h('button', { class: `theme-opt ${vis.theme === key ? 'on' : ''}`, onclick: () => {
-        setPref('theme', key); applyTheme(key);
-        grid.querySelectorAll('.theme-opt').forEach((o) => o.classList.remove('on'));
-        opt.classList.add('on');
-      } }, c, h('span', {}, label));
-      requestAnimationFrame(() => {
-        const m = new Visualizer(c, { mini: true, theme: key });
-        m.setPalette(vis.target);
-        if (vis.img) m.img = vis.img;
-        minis.push(m);
-      });
-      return opt;
-    }));
-    drawGrid();
-    sheet('Player look', h('div', {}, grid,
-      h('p', { class: 'small faint', style: { marginTop: '14px' } }, 'Colours come from the album art. Animations follow play and pause, not the beat, because Spotify no longer gives new apps audio analysis.')),
-    () => minis.forEach((m) => m.destroy()));
-  }
-
+  applyLook(look);
   poll();
 
   return {
     destroy() {
       destroyed = true;
       clearTimeout(pollTimer);
+      clearTimeout(uiTimer);
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVis);
+      document.removeEventListener('keydown', onKey);
+      document.body.classList.remove('immersive');
       ro.disconnect();
       vis.destroy();
     },

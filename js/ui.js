@@ -139,10 +139,11 @@ export function confirmDialog(title, body, okText = 'Confirm', danger = false) {
   });
 }
 
-export function sheet(title, content, onClose) {
-  const back = h('div', { class: 'modal-back', style: { placeItems: 'end' }, onclick: (e) => e.target === back && close() });
-  const s = h('div', { class: 'sheet' }, h('div', { class: 'row between', style: { marginBottom: '12px' } }, h('h2', { style: { margin: 0 } }, title), iconButton('x', 'Close', () => close())), content);
-  function close() { back.remove(); s.remove(); onClose?.(); }
+export function sheet(title, content, onClose, { clear: clearBack = false } = {}) {
+  const back = h('div', { class: `modal-back ${clearBack ? 'clear' : ''}`, style: { placeItems: 'end' }, onclick: (e) => e.target === back && close() });
+  const s = h('div', { class: `sheet ${clearBack ? 'glassy' : ''}` }, h('div', { class: 'row between', style: { marginBottom: '12px' } }, h('h2', { style: { margin: 0 } }, title), iconButton('x', 'Close', () => close())), content);
+  let closed = false;
+  function close() { if (closed) return; closed = true; back.remove(); s.remove(); onClose?.(); }
   document.body.append(back, s);
   return close;
 }

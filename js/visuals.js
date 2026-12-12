@@ -1,18 +1,15 @@
-// Animated backgrounds for the player. Colours come from the album art.
-// Spotify no longer gives new apps audio analysis, so these move with play/pause
-// and the song's palette rather than the actual beat.
+// Animated player backgrounds ("styles") and the look settings that shape them.
+// Spotify no longer gives new apps audio analysis, so motion follows play/pause,
+// song progress, your touch and the album's colours rather than the actual beat.
 
-export const THEMES = [
-  ['aura', 'Aura'],
-  ['waves', 'Waves'],
-  ['orbit', 'Orbit'],
-  ['vinyl', 'Vinyl'],
-  ['pulse', 'Pulse'],
-  ['minimal', 'Minimal'],
-];
-
-const DEFAULT_PALETTE = [[139, 108, 255], [255, 122, 89], [62, 140, 255], [255, 92, 170]];
 const TAU = Math.PI * 2;
+const DEFAULT_PALETTE = [[139, 108, 255], [255, 122, 89], [62, 140, 255], [255, 92, 170]];
+
+// ---------- colour helpers ----------
+export const hexToRgb = (hex) => { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+export const rgbToHex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+const rgba = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+const shade = (c, f) => c.map((v) => v * f);
 
 export function loadImage(url) {
   return new Promise((resolve, reject) => {
@@ -24,16 +21,14 @@ export function loadImage(url) {
   });
 }
 
-function rgbToHsl([r, g, b]) {
+function hsl([r, g, b]) {
   r /= 255; g /= 255; b /= 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  const d = max - min;
-  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-  return [s, l];
+  const l = (max + min) / 2, d = max - min;
+  return [d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1)), l];
 }
 
-/** Picks four vivid, distinct colours from an image. */
+/** Four vivid, distinct colours from an image. */
 export async function extractPalette(url) {
   try {
     const img = await loadImage(url);
@@ -51,9 +46,8 @@ export async function extractPalette(url) {
     }
     const scored = [...buckets.values()].map((b) => {
       const rgb = [b.r / b.n, b.g / b.n, b.b / b.n];
-      const [s, l] = rgbToHsl(rgb);
-      const score = b.n * (0.15 + s) * (1 - Math.abs(l - 0.5) * 1.4);
-      return { rgb, score };
+      const [s, l] = hsl(rgb);
+      return { rgb, score: b.n * (0.15 + s) * (1 - Math.abs(l - 0.5) * 1.4) };
     }).sort((a, b) => b.score - a.score);
     const picked = [];
     for (const { rgb } of scored) {
@@ -61,40 +55,506 @@ export async function extractPalette(url) {
       if (picked.length === 4) break;
     }
     while (picked.length < 4) picked.push(DEFAULT_PALETTE[picked.length]);
-    return picked.map(liftDark);
+    return picked.map((rgb) => {
+      const [, l] = hsl(rgb);
+      if (l >= 0.3) return rgb;
+      const k = 0.3 / Math.max(l, 0.05);
+      return rgb.map((v) => Math.min(255, v * k + 20));
+    });
   } catch {
     return DEFAULT_PALETTE;
   }
 }
-function liftDark(rgb) {
-  const [, l] = rgbToHsl(rgb);
-  if (l >= 0.3) return rgb;
-  const k = 0.3 / Math.max(l, 0.05);
-  return rgb.map((v) => Math.min(255, v * k + 20));
+
+// ---------- drawing helpers ----------
+function background(ctx, w, h, p, f = 0.14) {
+  const g = ctx.createLinearGradient(0, 0, w * 0.3, h);
+  g.addColorStop(0, rgba(shade(p[0], f * 1.3)));
+  g.addColorStop(1, rgba(shade(p[1], f * 0.5)));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
 }
 
-const rgba = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
-const shade = (c, f) => c.map((v) => v * f);
+/** Draws `img` filling the box (like CSS object-fit: cover), zoomed by `zoom` and shifted by pan. */
+function drawCover(ctx, img, x, y, w, h, zoom = 1, panX = 0, panY = 0) {
+  const iw = img.width, ih = img.height;
+  const scale = Math.max(w / iw, h / ih) * zoom;
+  const dw = iw * scale, dh = ih * scale;
+  ctx.drawImage(img, x + (w - dw) / 2 + panX, y + (h - dh) / 2 + panY, dw, dh);
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+  else ctx.rect(x, y, w, h);
+}
+
+function drawCard(v, ctx, x, y, size, angle = 0, radius = 0.08) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.shadowColor = 'rgba(0,0,0,.45)';
+  ctx.shadowBlur = v.mini ? 8 : 34;
+  ctx.shadowOffsetY = v.mini ? 3 : 14;
+  roundRect(ctx, -size / 2, -size / 2, size, size, size * radius);
+  ctx.fillStyle = rgba(v.palette[0]);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  if (v.img) {
+    ctx.clip();
+    ctx.drawImage(v.img, -size / 2, -size / 2, size, size);
+  }
+  ctx.restore();
+}
+
+// ---------- styles ----------
+// Each style: label, group, draw(v, ctx, w, h, palette, t, dt).
+// ownsArt: the style draws the album cover itself (so the player hides its own).
+// Interactive styles also get pointer events: down(v,x,y) returns true to "grab" the touch.
+
+const aura = (v, ctx, w, h, p, t) => {
+  background(ctx, w, h, p, 0.2);
+  ctx.globalCompositeOperation = 'lighter';
+  const big = Math.max(w, h);
+  for (let i = 0; i < 5; i++) {
+    const x = w * (0.5 + 0.38 * Math.sin(t * 0.21 * (1 + i * 0.37) + i * 1.7));
+    const y = h * (0.5 + 0.38 * Math.cos(t * 0.17 * (1 + i * 0.29) + i * 2.3));
+    const r = big * (0.38 + 0.12 * Math.sin(t * 0.5 + i));
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, rgba(p[i % 4], Math.min(0.8, 0.4 * v.intensity * (0.6 + 0.4 * v.energy))));
+    g.addColorStop(1, rgba(p[i % 4], 0));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+};
+
+function waveY(x, h, t, amp, base, k = 0) {
+  return base + Math.sin(x * 0.0065 * (1 + k * 0.35) + t * (1.1 + k * 0.25) + k) * amp
+    + Math.sin(x * 0.015 - t * 1.6 + k * 2) * amp * 0.35;
+}
+
+const waves = (v, ctx, w, h, p, t) => {
+  background(ctx, w, h, p, 0.16);
+  for (let i = 0; i < 5; i++) {
+    const base = h * (0.42 + i * 0.1);
+    const amp = h * (0.05 + 0.03 * i) * (0.4 + 0.6 * v.energy) * v.intensity;
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    for (let x = 0; x <= w + 8; x += 8) ctx.lineTo(x, waveY(x, h, t, amp, base, i));
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(0, base - amp, 0, h);
+    g.addColorStop(0, rgba(p[i % 4], 0.55));
+    g.addColorStop(1, rgba(shade(p[i % 4], 0.3), 0.2));
+    ctx.fillStyle = g;
+    ctx.fill();
+  }
+};
+
+const orbit = (v, ctx, w, h, p, t, dt) => {
+  const s = v.state.orbit ||= {
+    parts: Array.from({ length: v.mini ? 45 : 160 }, () => ({
+      r: 0.08 + Math.random() * 0.45, a: Math.random() * TAU, s: (0.15 + Math.random() * 0.5) * (Math.random() < 0.5 ? -1 : 1),
+      size: 0.6 + Math.random() * 2.2, ci: Math.floor(Math.random() * 4),
+    })),
+  };
+  ctx.fillStyle = rgba(shade(p[0], 0.08), v.mini ? 0.35 : 0.16);
+  ctx.fillRect(0, 0, w, h);
+  const c = v.center();
+  const R = Math.max(w, h) * 0.75;
+  ctx.globalCompositeOperation = 'lighter';
+  for (const pt of s.parts) {
+    pt.a += pt.s * dt * v.energy * (1.4 - pt.r);
+    const r = pt.r * R + Math.sin(t * 2 + pt.a * 3) * 6;
+    ctx.fillStyle = rgba(p[pt.ci], 0.85);
+    ctx.beginPath();
+    ctx.arc(c.x + Math.cos(pt.a) * r, c.y + Math.sin(pt.a) * r * 0.85, pt.size * (v.mini ? 0.7 : 1) * v.intensity, 0, TAU);
+    ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+};
+
+const pulse = (v, ctx, w, h, p, t) => {
+  background(ctx, w, h, p, 0.18);
+  const c = v.center();
+  const n = v.mini ? 36 : 96;
+  const inner = c.r * 1.08;
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.lineCap = 'round';
+  ctx.lineWidth = v.mini ? 2 : Math.max(2.5, inner * 0.022);
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * TAU - Math.PI / 2;
+    const val = 0.5 + 0.5 * Math.sin(t * 3.1 + i * 0.45) * Math.sin(t * 1.7 + i * 0.13) + 0.25 * Math.sin(t * 5.3 + i * 1.9);
+    const len = inner * (0.06 + 0.32 * Math.max(0, val) * v.energy * v.intensity);
+    ctx.strokeStyle = rgba(p[i % 4], 0.9);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
+    ctx.lineTo(Math.cos(a) * (inner + len), Math.sin(a) * (inner + len));
+    ctx.stroke();
+  }
+  ctx.restore();
+};
+
+const warp = (v, ctx, w, h, p, t, dt) => {
+  const s = v.state.warp ||= {
+    stars: Array.from({ length: v.mini ? 70 : 260 }, () => ({ x: Math.random() * 2 - 1, y: Math.random() * 2 - 1, z: Math.random(), ci: Math.floor(Math.random() * 4) })),
+  };
+  ctx.fillStyle = rgba(shade(p[0], 0.07), 0.4);
+  ctx.fillRect(0, 0, w, h);
+  const cx = w / 2, cy = h * 0.45, k = Math.max(w, h) * 0.5;
+  const speed = dt * (0.08 + 0.4 * v.energy) * v.intensity;
+  ctx.lineCap = 'round';
+  for (const st of s.stars) {
+    const z0 = st.z;
+    st.z -= speed;
+    if (st.z <= 0.03) { st.x = Math.random() * 2 - 1; st.y = Math.random() * 2 - 1; st.z = 1; continue; }
+    const x0 = cx + (st.x / z0) * k * 0.3, y0 = cy + (st.y / z0) * k * 0.3;
+    const x1 = cx + (st.x / st.z) * k * 0.3, y1 = cy + (st.y / st.z) * k * 0.3;
+    ctx.strokeStyle = rgba(p[st.ci], Math.min(1, (1 - st.z) * 1.4));
+    ctx.lineWidth = (1 - st.z) * (v.mini ? 1.5 : 3);
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+  }
+};
+
+const minimal = (v, ctx, w, h, p, t) => {
+  const g = ctx.createLinearGradient(0, 0, w * (0.5 + 0.2 * Math.sin(t * 0.2)), h);
+  g.addColorStop(0, rgba(shade(p[0], 0.45 + 0.25 * v.intensity)));
+  g.addColorStop(1, rgba(shade(p[0], 0.1)));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+};
+
+// The album cover rides along a wave, left to right as the song plays.
+const drift = (v, ctx, w, h, p, t) => {
+  background(ctx, w, h, p, 0.16);
+  // soft colour glows drifting behind the waves
+  for (const [i, gx, gy] of [[1, 0.75 + 0.1 * Math.sin(t * 0.13), 0.18], [0, 0.2 + 0.1 * Math.cos(t * 0.11), 0.38]]) {
+    const r = Math.max(w, h) * 0.6;
+    const glow = ctx.createRadialGradient(w * gx, h * gy, 0, w * gx, h * gy, r);
+    glow.addColorStop(0, rgba(p[i], 0.28 * v.intensity));
+    glow.addColorStop(1, rgba(p[i], 0));
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+  }
+  const base = h * (v.mini ? 0.62 : 0.56);
+  const amp = h * 0.045 * (0.45 + 0.55 * v.energy) * v.intensity;
+  // back waves
+  for (let i = 2; i >= 1; i--) {
+    ctx.beginPath(); ctx.moveTo(0, h);
+    for (let x = 0; x <= w + 8; x += 8) ctx.lineTo(x, waveY(x, h, t * 0.8, amp * (1 + i * 0.4), base + i * h * 0.06, i));
+    ctx.lineTo(w, h); ctx.closePath();
+    ctx.fillStyle = rgba(p[i], 0.16);
+    ctx.fill();
+  }
+  // front wave: filled, with the played part drawn brighter (it doubles as the progress bar)
+  const f = (x) => waveY(x, h, t, amp, base, 0);
+  ctx.beginPath(); ctx.moveTo(0, h);
+  for (let x = 0; x <= w + 6; x += 6) ctx.lineTo(x, f(x));
+  ctx.lineTo(w, h); ctx.closePath();
+  const g = ctx.createLinearGradient(0, base - amp, 0, h);
+  g.addColorStop(0, rgba(p[0], 0.32)); g.addColorStop(1, rgba(p[0], 0.04));
+  ctx.fillStyle = g; ctx.fill();
+
+  const size = v.mini ? Math.min(w, h) * 0.3 : Math.min(w * 0.3, h * 0.2, 190);
+  const margin = size * 0.65;
+  const px = margin + v.progress * (w - margin * 2);
+  ctx.lineWidth = v.mini ? 1.5 : 2.5;
+  ctx.lineCap = 'round';
+  for (const [from, to, a] of [[0, px, 0.95], [px, w, 0.22]]) {
+    ctx.beginPath();
+    for (let x = from; x <= to; x += 4) x === from ? ctx.moveTo(x, f(x)) : ctx.lineTo(x, f(x));
+    ctx.strokeStyle = `rgba(255,255,255,${a})`;
+    ctx.stroke();
+  }
+  const slope = (f(px + 6) - f(px - 6)) / 12;
+  const bob = Math.sin(t * 2.2) * size * 0.03;
+  drawCard(v, ctx, px, f(px) - size * 0.58 + bob, size, Math.atan(slope) * 0.9);
+};
+
+// The album cover is the whole background, slowly drifting and zooming.
+const cover = (v, ctx, w, h, p, t) => {
+  if (!v.img) return minimal(v, ctx, w, h, p, t);
+  const k = v.intensity;
+  drawCover(ctx, v.img, 0, 0, w, h, 1.12 + 0.06 * Math.sin(t * 0.15) * k, Math.sin(t * 0.07) * 0.04 * w * k, Math.cos(t * 0.05) * 0.04 * h * k);
+  const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.max(w, h) * 0.75);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.45)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+};
+
+// A soft, blurred version of the cover as the background.
+const haze = (v, ctx, w, h, p, t) => {
+  if (!v.tiny) return aura(v, ctx, w, h, p, t);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(Math.sin(t * 0.05) * 0.15 * v.intensity);
+  drawCover(ctx, v.tiny, -w, -h, w * 2, h * 2, 0.75 + 0.08 * Math.sin(t * 0.13));
+  ctx.restore();
+  ctx.fillStyle = 'rgba(0,0,0,.22)';
+  ctx.fillRect(0, 0, w, h);
+};
+
+const vinyl = (v, ctx, w, h, p) => {
+  const c = v.center();
+  const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, Math.max(w, h));
+  g.addColorStop(0, rgba(shade(p[0], 0.55)));
+  g.addColorStop(1, rgba(shade(p[1], 0.1)));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+  const R = c.r * 1.12;
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.shadowColor = 'rgba(0,0,0,.55)';
+  ctx.shadowBlur = v.mini ? 8 : 40;
+  ctx.fillStyle = '#0b0b0d';
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.rotate(v.spin);
+  ctx.lineWidth = 1;
+  for (let r = R * 0.4; r < R * 0.97; r += v.mini ? 3 : 2.2) {
+    ctx.strokeStyle = `rgba(255,255,255,${0.025 + 0.03 * Math.abs(Math.sin(r * 0.7))})`;
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.stroke();
+  }
+  ctx.rotate(-v.spin);
+  const sheen = ctx.createLinearGradient(-R, -R, R, R);
+  sheen.addColorStop(0.35, 'rgba(255,255,255,0)');
+  sheen.addColorStop(0.5, 'rgba(255,255,255,0.07)');
+  sheen.addColorStop(0.65, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fill();
+  ctx.rotate(v.spin);
+  const L = R * 0.36;
+  ctx.save();
+  ctx.beginPath(); ctx.arc(0, 0, L, 0, TAU); ctx.clip();
+  if (v.img) ctx.drawImage(v.img, -L, -L, L * 2, L * 2);
+  else { ctx.fillStyle = rgba(p[0]); ctx.fillRect(-L, -L, L * 2, L * 2); }
+  ctx.restore();
+  ctx.fillStyle = '#0b0b0d';
+  ctx.beginPath(); ctx.arc(0, 0, Math.max(2, R * 0.025), 0, TAU); ctx.fill();
+  ctx.restore();
+};
+
+// The cover split into tiles that breathe and shift.
+const mosaic = (v, ctx, w, h, p, t) => {
+  background(ctx, w, h, p, 0.12);
+  const c = v.center();
+  const n = v.mini ? 4 : 5;
+  const size = Math.min(w * 0.86, h * 0.62, c.r * 2.6);
+  const cell = size / n;
+  const x0 = c.x - size / 2, y0 = c.y - size / 2;
+  const gap = v.mini ? 1.5 : 3;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const ph = t * 1.4 + i * 0.9 + j * 0.55;
+    const dx = Math.sin(ph) * cell * 0.08 * v.intensity * v.energy;
+    const dy = Math.cos(ph * 0.8) * cell * 0.08 * v.intensity * v.energy;
+    const sc = 1 - 0.1 * (0.5 + 0.5 * Math.sin(t * 1.7 + (i + j) * 0.6)) * v.intensity;
+    const cw = (cell - gap) * sc;
+    const cx = x0 + i * cell + cell / 2 + dx, cy = y0 + j * cell + cell / 2 + dy;
+    ctx.save();
+    roundRect(ctx, cx - cw / 2, cy - cw / 2, cw, cw, cw * 0.08);
+    ctx.clip();
+    if (v.img) {
+      const sw = v.img.width / n, sh = v.img.height / n;
+      ctx.drawImage(v.img, i * sw, j * sh, sw, sh, cx - cw / 2, cy - cw / 2, cw, cw);
+    } else { ctx.fillStyle = rgba(p[(i + j) % 4]); ctx.fill(); }
+    ctx.restore();
+  }
+};
+
+// ---------- interactive styles ----------
+
+// Grab the cover and fling it around.
+const float = {
+  draw(v, ctx, w, h, p, t, dt) {
+    const s = v.state.float ||= { x: w / 2, y: h * 0.42, vx: 30, vy: 18, ang: 0, va: 0, grab: null };
+    const size = Math.min(w, h) * (v.mini ? 0.4 : 0.46);
+    aura({ ...v, intensity: v.intensity * 0.6 }, ctx, w, h, p, t);
+    if (!s.grab) {
+      const drift = 14 * v.energy;
+      s.vx += Math.sin(t * 0.31) * drift * dt;
+      s.vy += Math.cos(t * 0.23) * drift * dt;
+      const fr = Math.pow(0.55, dt);
+      s.vx *= fr; s.vy *= fr;
+      const minSpeed = 14 * v.energy;
+      const sp = Math.hypot(s.vx, s.vy);
+      if (sp < minSpeed && sp > 0) { s.vx *= minSpeed / sp; s.vy *= minSpeed / sp; }
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      const half = size / 2;
+      if (s.x < half) { s.x = half; s.vx = Math.abs(s.vx) * 0.8; s.va += 0.6; }
+      if (s.x > w - half) { s.x = w - half; s.vx = -Math.abs(s.vx) * 0.8; s.va -= 0.6; }
+      if (s.y < half) { s.y = half; s.vy = Math.abs(s.vy) * 0.8; }
+      if (s.y > h * 0.78 - half) { s.y = h * 0.78 - half; s.vy = -Math.abs(s.vy) * 0.8; }
+      s.va *= Math.pow(0.35, dt);
+      s.ang += s.va * dt + (Math.sin(t * 0.6) * 0.06 - s.ang) * Math.min(1, dt * 1.2);
+    }
+    s.size = size;
+    drawCard(v, ctx, s.x, s.y, size, s.ang);
+  },
+  down(v, x, y) {
+    const s = v.state.float;
+    if (!s || Math.hypot(x - s.x, y - s.y) > s.size * 0.65) return false;
+    s.grab = { dx: s.x - x, dy: s.y - y, lx: x, ly: y, lt: performance.now() };
+    s.vx = s.vy = 0;
+    return true;
+  },
+  move(v, x, y) {
+    const s = v.state.float;
+    if (!s?.grab) return;
+    const now = performance.now(), g = s.grab;
+    const dtm = Math.max(1, now - g.lt) / 1000;
+    s.vx = s.vx * 0.5 + ((x - g.lx) / dtm) * 0.5;
+    s.vy = s.vy * 0.5 + ((y - g.ly) / dtm) * 0.5;
+    g.lx = x; g.ly = y; g.lt = now;
+    s.x = x + g.dx; s.y = y + g.dy;
+  },
+  up(v) {
+    const s = v.state.float;
+    if (!s?.grab) return;
+    s.grab = null;
+    const max = 2400;
+    s.vx = Math.max(-max, Math.min(max, s.vx));
+    s.vy = Math.max(-max, Math.min(max, s.vy));
+    s.va = s.vx * 0.004;
+  },
+};
+
+// Tap the water. Raindrops fall on their own while the music plays.
+const ripple = {
+  draw(v, ctx, w, h, p, t, dt) {
+    const s = v.state.ripple ||= { rings: [], next: 0.3, last: null };
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, rgba(shade(p[0], 0.22)));
+    g.addColorStop(1, rgba(shade(p[1], 0.08)));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    s.next -= dt * v.energy;
+    if (s.next <= 0) {
+      s.rings.push({ x: Math.random() * w, y: Math.random() * h, r: 0, max: Math.min(w, h) * (0.15 + Math.random() * 0.2), ci: Math.floor(Math.random() * 4), sp: 1 });
+      s.next = (0.4 + Math.random() * 1.2) / v.intensity;
+    }
+    const grow = v.mini ? 40 : 110;
+    ctx.lineWidth = v.mini ? 1 : 2;
+    s.rings = s.rings.filter((r) => {
+      r.r += grow * r.sp * dt;
+      const life = 1 - r.r / r.max;
+      if (life <= 0) return false;
+      for (const k of [1, 0.72, 0.45]) {
+        if (r.r * k < 2) continue;
+        ctx.strokeStyle = rgba(p[r.ci], life * (k === 1 ? 0.9 : 0.5));
+        ctx.beginPath(); ctx.arc(r.x, r.y, r.r * k, 0, TAU); ctx.stroke();
+      }
+      const glow = ctx.createRadialGradient(r.x, r.y, 0, r.x, r.y, r.r);
+      glow.addColorStop(0, rgba(p[r.ci], 0.12 * life));
+      glow.addColorStop(1, rgba(p[r.ci], 0));
+      ctx.fillStyle = glow;
+      ctx.fillRect(r.x - r.r, r.y - r.r, r.r * 2, r.r * 2);
+      return true;
+    });
+  },
+  tap(v, x, y) {
+    const s = v.state.ripple; if (!s) return;
+    const m = Math.min(v.w, v.h);
+    s.rings.push({ x, y, r: 0, max: m * 0.55, ci: Math.floor(Math.random() * 4), sp: 1.6 });
+  },
+  move(v, x, y, down) {
+    const s = v.state.ripple; if (!s || !down) return;
+    if (s.last && Math.hypot(x - s.last.x, y - s.last.y) < 36) return;
+    s.last = { x, y };
+    s.rings.push({ x, y, r: 0, max: Math.min(v.w, v.h) * 0.18, ci: Math.floor(Math.random() * 4), sp: 1.2 });
+  },
+  up(v) { if (v.state.ripple) v.state.ripple.last = null; },
+};
+
+// Particles flow like a current. Drag through them to stir.
+const flow = {
+  draw(v, ctx, w, h, p, t, dt) {
+    const N = v.mini ? 140 : 520;
+    const s = v.state.flow ||= { parts: [], touch: null };
+    while (s.parts.length < N) s.parts.push({ x: Math.random() * w, y: Math.random() * h, ci: Math.floor(Math.random() * 4), life: Math.random() * 6 });
+    ctx.fillStyle = rgba(shade(p[0], 0.06), v.mini ? 0.18 : 0.08);
+    ctx.fillRect(0, 0, w, h);
+    const speed = (v.mini ? 18 : 42) * (0.35 + v.energy);
+    const tc = s.touch;
+    ctx.globalCompositeOperation = 'lighter';
+    for (const q of s.parts) {
+      const a = (Math.sin(q.x * 0.0035 + t * 0.35) + Math.cos(q.y * 0.004 - t * 0.27)) * Math.PI;
+      let vx = Math.cos(a) * speed, vy = Math.sin(a) * speed;
+      if (tc && performance.now() - tc.at < 1500) {
+        const dx = q.x - tc.x, dy = q.y - tc.y, d = Math.hypot(dx, dy), R = 150;
+        if (d < R && d > 0.1) {
+          const f = (1 - d / R) * 260 * v.intensity;
+          vx += (-dy / d) * f + tc.vx * (1 - d / R) * 0.6;
+          vy += (dx / d) * f + tc.vy * (1 - d / R) * 0.6;
+        }
+      }
+      q.x += vx * dt; q.y += vy * dt; q.life -= dt;
+      if (q.life <= 0 || q.x < -10 || q.x > w + 10 || q.y < -10 || q.y > h + 10) {
+        q.x = Math.random() * w; q.y = Math.random() * h; q.life = 3 + Math.random() * 5;
+      }
+      ctx.fillStyle = rgba(p[q.ci], 0.75);
+      ctx.fillRect(q.x, q.y, v.mini ? 1.2 : 1.8 * v.intensity, v.mini ? 1.2 : 1.8 * v.intensity);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  },
+  move(v, x, y, down) {
+    const s = v.state.flow; if (!s) return;
+    const now = performance.now();
+    const prev = s.touch;
+    const dtm = prev ? Math.max(1, now - prev.at) / 1000 : 1;
+    s.touch = { x, y, at: down || !prev ? now : prev.at, vx: prev ? (x - prev.x) / dtm * 0.15 : 0, vy: prev ? (y - prev.y) / dtm * 0.15 : 0 };
+  },
+  tap(v, x, y) { flow.move(v, x, y, true); },
+};
+
+export const STYLES = {
+  drift: { label: 'Drift', group: 'cover', ownsArt: true, draw: drift, note: 'The cover rides the wave as the song plays' },
+  cover: { label: 'Cover', group: 'cover', ownsArt: true, draw: cover, note: 'The album art is the background' },
+  haze: { label: 'Haze', group: 'cover', draw: haze, note: 'A soft blur of the album art' },
+  vinyl: { label: 'Vinyl', group: 'cover', ownsArt: true, draw: vinyl },
+  mosaic: { label: 'Mosaic', group: 'cover', ownsArt: true, draw: mosaic },
+  aura: { label: 'Aura', group: 'ambient', draw: aura },
+  waves: { label: 'Waves', group: 'ambient', draw: waves },
+  warp: { label: 'Warp', group: 'ambient', draw: warp },
+  orbit: { label: 'Orbit', group: 'ambient', draw: orbit },
+  pulse: { label: 'Pulse', group: 'ambient', draw: pulse },
+  minimal: { label: 'Minimal', group: 'ambient', draw: minimal },
+  float: { label: 'Float', group: 'interactive', ownsArt: true, ...float, note: 'Grab the cover and fling it' },
+  ripple: { label: 'Ripple', group: 'interactive', ...ripple, note: 'Tap or drag to make ripples' },
+  flow: { label: 'Flow', group: 'interactive', ...flow, note: 'Drag to stir the current' },
+};
+export const GROUPS = [['cover', 'Album cover'], ['ambient', 'Ambient'], ['interactive', 'Interactive']];
+
+/** A "look" = a style plus how it's tuned. */
+export function defaultLook(style = 'drift') {
+  const st = STYLES[style] || STYLES.drift;
+  return {
+    id: 'builtin:' + style, name: st.label, style, colors: 'album', speed: 1, intensity: 1,
+    cover: st.ownsArt ? 'hidden' : st.group === 'interactive' ? 'small' : 'large', controls: 'auto',
+  };
+}
 
 export class Visualizer {
-  constructor(canvas, { mini = false, theme = 'aura' } = {}) {
+  constructor(canvas, { mini = false, look } = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.mini = mini;
-    this.theme = theme;
+    this.albumPalette = DEFAULT_PALETTE;
     this.palette = DEFAULT_PALETTE.map((c) => [...c]);
     this.target = DEFAULT_PALETTE;
     this.playing = !!mini;
     this.energy = mini ? 1 : 0.3;
     this.t = Math.random() * 100;
     this.spin = 0;
+    this.progress = 0;
     this.img = null;
-    this.anchor = null; // {x, y, r} in CSS pixels: where album art sits
+    this.tiny = null;
+    this.anchor = null; // {x, y, r}: where the player's own album art sits
+    this.state = {};
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    this.particles = Array.from({ length: mini ? 45 : 160 }, () => ({
-      r: 0.08 + Math.random() * 0.45, a: Math.random() * TAU, s: (0.15 + Math.random() * 0.5) * (Math.random() < 0.5 ? -1 : 1),
-      size: 0.6 + Math.random() * 2.2, ci: Math.floor(Math.random() * 4),
-    }));
+    this.setLook(look || defaultLook());
     this.resize();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(canvas);
@@ -102,6 +562,10 @@ export class Visualizer {
     this.frame = this.frame.bind(this);
     this.raf = requestAnimationFrame(this.frame);
   }
+
+  get style() { return STYLES[this.look.style] || STYLES.drift; }
+  get speed() { return this.look.speed ?? 1; }
+  get intensity() { return this.look.intensity ?? 1; }
 
   resize() {
     const dpr = this.mini ? 1 : Math.min(devicePixelRatio || 1, 2);
@@ -114,179 +578,56 @@ export class Visualizer {
     this.ctx.fillRect(0, 0, this.w, this.h);
   }
 
-  setTheme(t) { this.theme = t; this.resize(); }
-  setPlaying(p) { this.playing = p; }
-  setPalette(p) { this.target = p; }
-  async setImage(url) {
-    if (!url) { this.img = null; return; }
-    try { this.img = await loadImage(url); } catch { this.img = null; }
+  setLook(look) {
+    const styleChanged = !this.look || this.look.style !== look.style;
+    this.look = { ...defaultLook(look.style), ...look };
+    this.target = Array.isArray(this.look.colors) ? this.look.colors.map(hexToRgb) : this.albumPalette;
+    if (styleChanged) { this.state = {}; if (this.w) this.resize(); }
   }
+  setAlbumPalette(p) {
+    this.albumPalette = p;
+    if (!Array.isArray(this.look.colors)) this.target = p;
+  }
+  setPlaying(p) { this.playing = p; }
+  setProgress(f) { this.progress = Math.max(0, Math.min(1, f || 0)); }
+  async setImage(url) {
+    if (!url) { this.img = this.tiny = null; return; }
+    try { this.useImage(await loadImage(url)); } catch { this.img = this.tiny = null; }
+  }
+  useImage(img) {
+    this.img = img;
+    if (!img) { this.tiny = null; return; }
+    const c = document.createElement('canvas');
+    c.width = c.height = 20;
+    c.getContext('2d').drawImage(img, 0, 0, 20, 20);
+    this.tiny = c;
+  }
+
+  // Pointer input, in CSS pixels relative to the canvas.
+  pointerDown(x, y) { return !!this.style.down?.(this, x, y); }
+  pointerMove(x, y, down) { this.style.move?.(this, x, y, down); }
+  pointerUp(x, y) { this.style.up?.(this, x, y); }
+  tap(x, y) { this.style.tap?.(this, x, y); }
 
   frame(now) {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.energy += ((this.playing ? 1 : 0.18) - this.energy) * Math.min(1, dt * 2.5);
-    const speed = this.reduced ? 0.25 : 1;
-    this.t += dt * this.energy * speed;
-    this.spin += dt * this.energy * speed * 3.49; // 33⅓ rpm
+    const sp = (this.reduced ? 0.25 : 1) * this.speed;
+    this.t += dt * this.energy * sp;
+    this.spin += dt * this.energy * sp * 3.49; // 33⅓ rpm
+    if (this.mini) this.progress = (this.t * 0.05) % 1;
     for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) {
       this.palette[i][j] += (this.target[i][j] - this.palette[i][j]) * Math.min(1, dt * 1.5);
     }
     if (document.visibilityState === 'visible') {
-      const draw = this[this.theme] || this.aura;
-      draw.call(this, this.ctx, this.w, this.h, this.palette, this.t, dt * speed);
+      this.style.draw(this, this.ctx, this.w, this.h, this.palette, this.t, dt * sp);
     }
     this.raf = requestAnimationFrame(this.frame);
   }
 
   center() {
-    const a = this.anchor;
-    return a ? a : { x: this.w / 2, y: this.h * 0.45, r: Math.min(this.w, this.h) * 0.28 };
-  }
-
-  background(ctx, w, h, p, f = 0.14) {
-    const g = ctx.createLinearGradient(0, 0, w * 0.3, h);
-    g.addColorStop(0, rgba(shade(p[0], f * 1.3)));
-    g.addColorStop(1, rgba(shade(p[1], f * 0.5)));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
-  }
-
-  aura(ctx, w, h, p, t) {
-    this.background(ctx, w, h, p, 0.2);
-    ctx.globalCompositeOperation = 'lighter';
-    const big = Math.max(w, h);
-    for (let i = 0; i < 5; i++) {
-      const x = w * (0.5 + 0.38 * Math.sin(t * 0.21 * (1 + i * 0.37) + i * 1.7));
-      const y = h * (0.5 + 0.38 * Math.cos(t * 0.17 * (1 + i * 0.29) + i * 2.3));
-      const r = big * (0.38 + 0.12 * Math.sin(t * 0.5 + i));
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, rgba(p[i % 4], 0.42 * (0.6 + 0.4 * this.energy)));
-      g.addColorStop(1, rgba(p[i % 4], 0));
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-    }
-    ctx.globalCompositeOperation = 'source-over';
-  }
-
-  waves(ctx, w, h, p, t) {
-    this.background(ctx, w, h, p, 0.16);
-    const layers = 5;
-    for (let i = 0; i < layers; i++) {
-      const base = h * (0.42 + i * 0.1);
-      const amp = h * (0.05 + 0.03 * i) * (0.4 + 0.6 * this.energy);
-      ctx.beginPath();
-      ctx.moveTo(0, h);
-      for (let x = 0; x <= w + 8; x += 8) {
-        const y = base
-          + Math.sin(x * 0.005 * (1 + i * 0.35) + t * (1.1 + i * 0.25) + i) * amp
-          + Math.sin(x * 0.013 - t * 1.7 + i * 2) * amp * 0.35;
-        ctx.lineTo(x, y);
-      }
-      ctx.lineTo(w, h);
-      ctx.closePath();
-      const g = ctx.createLinearGradient(0, base - amp, 0, h);
-      g.addColorStop(0, rgba(p[i % 4], 0.55));
-      g.addColorStop(1, rgba(shade(p[i % 4], 0.3), 0.2));
-      ctx.fillStyle = g;
-      ctx.fill();
-    }
-  }
-
-  orbit(ctx, w, h, p, t, dt) {
-    ctx.fillStyle = rgba(shade(p[0], 0.08), this.mini ? 0.35 : 0.16);
-    ctx.fillRect(0, 0, w, h);
-    const c = this.center();
-    const R = Math.max(w, h) * 0.75;
-    ctx.globalCompositeOperation = 'lighter';
-    for (const pt of this.particles) {
-      pt.a += pt.s * dt * this.energy * (1.4 - pt.r);
-      const r = pt.r * R + Math.sin(t * 2 + pt.a * 3) * 6;
-      const x = c.x + Math.cos(pt.a) * r;
-      const y = c.y + Math.sin(pt.a) * r * 0.85;
-      ctx.fillStyle = rgba(p[pt.ci], 0.85);
-      ctx.beginPath();
-      ctx.arc(x, y, pt.size * (this.mini ? 0.7 : 1), 0, TAU);
-      ctx.fill();
-    }
-    ctx.globalCompositeOperation = 'source-over';
-  }
-
-  vinyl(ctx, w, h, p) {
-    const c = this.center();
-    const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, Math.max(w, h));
-    g.addColorStop(0, rgba(shade(p[0], 0.55)));
-    g.addColorStop(1, rgba(shade(p[1], 0.1)));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
-    const R = c.r * 1.12;
-    ctx.save();
-    ctx.translate(c.x, c.y);
-    ctx.shadowColor = 'rgba(0,0,0,.55)';
-    ctx.shadowBlur = this.mini ? 8 : 40;
-    ctx.fillStyle = '#0b0b0d';
-    ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.rotate(this.spin);
-    ctx.lineWidth = 1;
-    for (let r = R * 0.4; r < R * 0.97; r += this.mini ? 3 : 2.2) {
-      ctx.strokeStyle = `rgba(255,255,255,${0.025 + 0.03 * Math.abs(Math.sin(r * 0.7))})`;
-      ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.stroke();
-    }
-    // light sheen
-    const sheen = ctx.createLinearGradient(-R, -R, R, R);
-    sheen.addColorStop(0.35, 'rgba(255,255,255,0)');
-    sheen.addColorStop(0.5, 'rgba(255,255,255,0.07)');
-    sheen.addColorStop(0.65, 'rgba(255,255,255,0)');
-    ctx.rotate(-this.spin);
-    ctx.fillStyle = sheen;
-    ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fill();
-    ctx.rotate(this.spin);
-    // label with album art
-    const L = R * 0.36;
-    ctx.save();
-    ctx.beginPath(); ctx.arc(0, 0, L, 0, TAU); ctx.clip();
-    if (this.img) ctx.drawImage(this.img, -L, -L, L * 2, L * 2);
-    else { ctx.fillStyle = rgba(p[0]); ctx.fillRect(-L, -L, L * 2, L * 2); }
-    ctx.restore();
-    ctx.fillStyle = '#0b0b0d';
-    ctx.beginPath(); ctx.arc(0, 0, Math.max(2, R * 0.025), 0, TAU); ctx.fill();
-    ctx.restore();
-  }
-
-  pulse(ctx, w, h, p, t) {
-    this.background(ctx, w, h, p, 0.18);
-    const c = this.center();
-    const n = this.mini ? 36 : 96;
-    const inner = c.r * 1.08;
-    ctx.save();
-    ctx.translate(c.x, c.y);
-    ctx.lineCap = 'round';
-    ctx.lineWidth = this.mini ? 2 : Math.max(2.5, inner * 0.022);
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * TAU - Math.PI / 2;
-      const v = 0.5 + 0.5 * Math.sin(t * 3.1 + i * 0.45) * Math.sin(t * 1.7 + i * 0.13) + 0.25 * Math.sin(t * 5.3 + i * 1.9);
-      const len = inner * (0.06 + 0.32 * Math.max(0, v) * this.energy);
-      ctx.strokeStyle = rgba(p[i % 4], 0.9);
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
-      ctx.lineTo(Math.cos(a) * (inner + len), Math.sin(a) * (inner + len));
-      ctx.stroke();
-    }
-    const glow = ctx.createRadialGradient(0, 0, inner * 0.6, 0, 0, inner * 2.2);
-    glow.addColorStop(0, rgba(p[0], 0.25 * this.energy));
-    glow.addColorStop(1, rgba(p[0], 0));
-    ctx.fillStyle = glow;
-    ctx.fillRect(-w, -h, w * 2, h * 2);
-    ctx.restore();
-  }
-
-  minimal(ctx, w, h, p, t) {
-    const g = ctx.createLinearGradient(0, 0, w * (0.5 + 0.2 * Math.sin(t * 0.2)), h);
-    g.addColorStop(0, rgba(shade(p[0], 0.7)));
-    g.addColorStop(1, rgba(shade(p[0], 0.12)));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
+    return this.anchor || { x: this.w / 2, y: this.h * 0.42, r: Math.min(this.w, this.h) * 0.28 };
   }
 
   destroy() {
