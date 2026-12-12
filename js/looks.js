@@ -61,3 +61,16 @@ export function clearMood(scope, id) {
   delete (scope === 'song' ? m.songs : m.artists)[id];
   setPref(MOODS_KEY, m);
 }
+
+// ---------- Beats (tempo learned per song) ----------
+const beats = () => pref('beats', {});
+export const beatFor = (trackId) => (trackId && beats()[trackId]) || null;
+export function saveBeat(trackId, beat) {
+  const b = beats();
+  delete b[trackId];
+  b[trackId] = { bpm: beat.bpm, offset: Math.round(beat.offset) };
+  const keys = Object.keys(b);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 1000))) delete b[k];
+  setPref('beats', b);
+}
+export function clearBeat(trackId) { const b = beats(); delete b[trackId]; setPref('beats', b); }

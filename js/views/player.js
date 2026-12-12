@@ -3,6 +3,7 @@ import * as S from '../api.js';
 import { pref, setPref } from '../store.js';
 import { Visualizer, STYLES, GROUPS, MOODS, NEUTRAL_MOOD, defaultLook, extractPalette, rgbToHex } from '../visuals.js';
 import * as L from '../looks.js';
+import { tapTempo, listenForBeat } from '../beat.js';
 
 const deviceIcon = (type = '') => /smartphone|tablet/i.test(type) ? 'phone' : /computer/i.test(type) ? 'laptop' : 'speaker';
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -76,6 +77,7 @@ export function render(root) {
     ['intensity', 'Energy', 0.3, 1.8, (v) => `${Math.round(v * 100)}%`],
     ['brightness', 'Light', 0.5, 1.4, (v) => `${Math.round(v * 100)}%`],
     ['warmth', 'Warmth', -1, 1, (v) => (Math.abs(v) < 0.08 ? 'Neutral' : v > 0 ? 'Warm' : 'Cool')],
+    ['beat', 'Beat', 0, 1.5, (v) => (v < 0.05 ? 'Off' : `${Math.round(v * 100)}%`)],
   ];
   const faderSetters = {};
   function fader([key, label, min, max, fmt]) {
@@ -92,6 +94,7 @@ export function render(root) {
       const f = Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height));
       let v = min + f * (max - min);
       if (key !== 'warmth' && Math.abs(v - 1) < (max - min) * 0.03) v = 1; // snap to normal
+      if (key === 'beat' && v < 0.05) v = 0;
       if (key === 'warmth' && Math.abs(v) < 0.06) v = 0;
       setMoodValue(key, v);
     };
@@ -104,6 +107,56 @@ export function render(root) {
     faderSetters[key] = set;
     return h('div', { class: 'fader' }, valEl, track, h('label', {}, label));
   }
+  // Beat: tap along, or let the microphone listen. Saved per song.
+  const beatStatus = h('span', { class: 'beat-status' });
+  let tapper = tapTempo();
+  let listening = null;
+  const tapBtn = h('button', { class: 'chip', onclick: () => {
+    const r = tapper(songPosition());
+    if (r.bpm) {
+      const b = { bpm: r.bpm, offset: r.offset };
+      vis.setBeat(b); vis.kick(0.9);
+      if (trackId) L.saveBeat(trackId, b);
+      beatStatus.textContent = `${Math.round(r.bpm)} BPM · keep tapping to adjust`;
+    } else { vis.kick(0.9); beatStatus.textContent = `Tap ${4 - r.count} more…`; }
+  } }, 'Tap');
+  const listenBtn = h('button', { class: 'chip', onclick: () => listen() }, 'Listen');
+  const clearBtn = h('button', { class: 'chip', onclick: () => { if (trackId) L.clearBeat(trackId); vis.setBeat(null); drawBeat(); } }, 'Clear');
+  const beatRow = h('div', { class: 'beat-row' }, h('span', { class: 'beat-label' }, 'Beat'), beatStatus, h('div', { class: 'chips' }, tapBtn, listenBtn, clearBtn));
+  function drawBeat() {
+    if (listening) return;
+    const b = vis.beat;
+    beatStatus.textContent = b ? `${Math.round(b.bpm)} BPM` : 'Not set for this song';
+    clearBtn.style.display = b ? '' : 'none';
+  }
+  async function listen() {
+    if (listening) { listening.abort(); return; }
+    if (!navigator.mediaDevices?.getUserMedia) return toast('This browser can’t use the microphone.', 'error');
+    listening = new AbortController();
+    listenBtn.textContent = 'Stop';
+    listenBtn.classList.add('on');
+    beatStatus.textContent = 'Listening…';
+    try {
+      const result = await listenForBeat({
+        seconds: 12, signal: listening.signal, getSongMs: songPosition,
+        onKick: (k) => vis.kick(k),
+        onProgress: (f, hits) => { beatStatus.textContent = `Listening… ${Math.round(f * 100)}% · ${hits} hits`; },
+      });
+      listening = null;
+      if (result) {
+        vis.setBeat(result);
+        if (trackId) L.saveBeat(trackId, result);
+        toast(`Found the beat: ${Math.round(result.bpm)} BPM`);
+      } else toast('Couldn’t find a steady beat. Try turning it up, or use Tap.', 'error');
+    } catch (e) {
+      listening = null;
+      toast(e.name === 'NotAllowedError' ? 'Microphone access was blocked. Allow it in your browser settings, or use Tap.' : e.message, 'error');
+    }
+    listenBtn.textContent = 'Listen';
+    listenBtn.classList.remove('on');
+    drawBeat();
+  }
+
   const presetRow = h('div', { class: 'chips' });
   const scopeRow = h('div', { class: 'chips' });
   const scopeNote = h('span', { class: 'mixer-note' });
@@ -111,15 +164,17 @@ export function render(root) {
     h('div', { class: 'row between' }, h('div', {}, h('strong', {}, 'Mood'), scopeNote), h('button', { class: 'p-icon', title: 'Close', onclick: () => toggleMixer(false) }, icon('x'))),
     presetRow,
     h('div', { class: 'faders' }, FADERS.map(fader)),
+    beatRow,
     h('div', { class: 'mixer-save' }, h('span', {}, 'Save for'), scopeRow));
   ['pointerdown', 'pointermove', 'pointerup'].forEach((t) => mixer.addEventListener(t, (e) => e.stopPropagation()));
 
-  const sameMood = (a, b) => ['speed', 'intensity', 'brightness', 'warmth'].every((k) => Math.abs((a[k] ?? 0) - (b[k] ?? 0)) < 0.02);
+  const sameMood = (a, b) => ['speed', 'intensity', 'brightness', 'warmth', 'beat'].every((k) => Math.abs((a[k] ?? 0) - (b[k] ?? 0)) < 0.02);
   function drawMixer() {
-    for (const [key] of FADERS) faderSetters[key](mood[key]);
+    for (const [key] of FADERS) faderSetters[key](mood[key] ?? NEUTRAL_MOOD[key]);
+    drawBeat();
     const presets = [['neutral', 'Normal', NEUTRAL_MOOD], ...Object.entries(MOODS).map(([k, m]) => [k, m.label, m])];
     clear(presetRow, presets.map(([k, label, m]) => h('button', { class: `chip ${sameMood(m, mood) ? 'on' : ''}`, onclick: () => {
-      mood = { speed: m.speed, intensity: m.intensity, brightness: m.brightness, warmth: m.warmth };
+      mood = { speed: m.speed, intensity: m.intensity, brightness: m.brightness, warmth: m.warmth, beat: m.beat };
       vis.setMood(mood); persistMood(); drawMixer();
     } }, label)));
     const artistName = state?.item?.artists?.[0]?.name;
@@ -154,6 +209,8 @@ export function render(root) {
     if (mixerOpen) { drawMixer(); setUI(true); clearTimeout(uiTimer); } else scheduleHide();
   }
   function loadMoodForTrack() {
+    vis.setBeat(L.beatFor(trackId));
+    tapper = tapTempo();
     const m = L.moodFor(trackId, artistId);
     mood = { ...NEUTRAL_MOOD, ...m.mood };
     moodScope = m.scope;
@@ -224,9 +281,10 @@ export function render(root) {
   stage.addEventListener('pointermove', (e) => {
     const [x, y] = rel(e);
     vis.pointerMove(x, y, !!g);
-    if (!g || g.grabbed) return;
+    if (!g) return;
     const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
     if (!g.moved && Math.hypot(dx, dy) > 10) { g.moved = true; g.horiz = Math.abs(dx) > Math.abs(dy); }
+    if (g.grabbed) return;
     if (g.moved && g.horiz && !isInteractive() && state?.item) dragFeedback(dx * 0.9);
   });
   stage.addEventListener('pointerup', (e) => {
@@ -234,8 +292,8 @@ export function render(root) {
     vis.pointerUp(x, y);
     if (!g) return;
     const gg = g; g = null;
-    if (gg.grabbed) return;
     const dx = e.clientX - gg.x0, dy = e.clientY - gg.y0, dt = Math.max(1, performance.now() - gg.t0);
+    if (gg.grabbed) { if (!gg.moved && dt < 400) onTap(x, y); return; }
     const fast = Math.abs(dx) / dt > 0.5;
     if (gg.moved && gg.horiz && state?.item) {
       const enough = isInteractive() ? Math.abs(dx) > 110 && fast : Math.abs(dx) > 80 || (fast && Math.abs(dx) > 40);
@@ -355,6 +413,7 @@ export function render(root) {
     wasPlaying = state.is_playing;
   }
 
+  function songPosition() { return progress(); }
   function progress() {
     if (!state?.item) return 0;
     let p = state.progress_ms;
@@ -372,6 +431,7 @@ export function render(root) {
       knob.style.left = `${frac * 100}%`;
       tNow.textContent = fmtTime(frac * dur);
       vis.setProgress(frac);
+      vis.setSongMs(frac * dur);
     }
     raf = requestAnimationFrame(tick);
   })();
@@ -558,6 +618,7 @@ export function render(root) {
   return {
     destroy() {
       destroyed = true;
+      listening?.abort();
       clearTimeout(pollTimer);
       clearTimeout(uiTimer);
       cancelAnimationFrame(raf);

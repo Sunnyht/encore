@@ -266,12 +266,16 @@ body.immersive .tabbar { transform: translateY(100%); opacity: 0; pointer-events
 .p-mixer .chip { flex: none; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.12); color: rgba(255,255,255,.85); padding: 6px 12px; }
 .p-mixer .chip.on { background: white; color: #111; border-color: white; }
 .faders { display: flex; justify-content: space-around; margin: 14px 0 8px; }
-.fader { display: flex; flex-direction: column; align-items: center; gap: 7px; width: 66px; }
+.fader { display: flex; flex-direction: column; align-items: center; gap: 7px; width: 58px; }
 .fader .fv { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: white; height: 14px; }
 .fader label { font-size: 10.5px; font-weight: 700; color: rgba(255,255,255,.6); text-transform: uppercase; letter-spacing: .07em; }
-.fader-track { position: relative; width: 34px; height: 120px; border-radius: 12px; background: rgba(255,255,255,.1); touch-action: none; cursor: ns-resize; }
+.fader-track { position: relative; width: 30px; height: 112px; border-radius: 12px; background: rgba(255,255,255,.1); touch-action: none; cursor: ns-resize; }
 .fader-track i { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 12px; background: linear-gradient(0deg, var(--accent), var(--accent-2)); opacity: .9; }
 .fader-track b { position: absolute; left: -4px; right: -4px; height: 18px; border-radius: 9px; background: white; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.beat-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.1); }
+.beat-label { font-size: 11px; font-weight: 700; color: rgba(255,255,255,.55); text-transform: uppercase; letter-spacing: .07em; }
+.beat-status { font-size: 12.5px; color: rgba(255,255,255,.85); flex: 1; min-width: 120px; font-variant-numeric: tabular-nums; }
+.beat-row .chips { margin: 0; padding: 0; width: auto; }
 .mixer-save { display: flex; align-items: center; gap: 10px; }
 .mixer-save > span { font-size: 11px; font-weight: 700; color: rgba(255,255,255,.55); text-transform: uppercase; letter-spacing: .07em; flex: none; }
 .mixer-save .chips { margin: 0 -14px 0 0; padding-left: 0; }
