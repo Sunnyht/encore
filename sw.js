@@ -1,6 +1,6 @@
 // Caches the app's own files so it opens instantly and works like an installed app.
 // Spotify data is never cached here.
-const CACHE = 'encore-v2';
+const CACHE = 'encore-v3';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/auth.js', 'js/config.js', 'js/api.js', 'js/store.js', 'js/ui.js', 'js/sources.js', 'js/visuals.js',
