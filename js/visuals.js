@@ -525,6 +525,17 @@ export const STYLES = {
   ripple: { label: 'Ripple', group: 'interactive', ...ripple, note: 'Tap or drag to make ripples' },
   flow: { label: 'Flow', group: 'interactive', ...flow, note: 'Drag to stir the current' },
 };
+/** Mood: a layer on top of any look. speed/intensity multiply, brightness 0.5–1.4, warmth -1 (cool) … 1 (warm). */
+export const NEUTRAL_MOOD = { speed: 1, intensity: 1, brightness: 1, warmth: 0 };
+export const MOODS = {
+  chill: { label: 'Chill', speed: 0.55, intensity: 0.8, brightness: 0.9, warmth: 0.3 },
+  focus: { label: 'Focus', speed: 0.35, intensity: 0.55, brightness: 0.78, warmth: -0.2 },
+  hype: { label: 'Hype', speed: 1.9, intensity: 1.5, brightness: 1.12, warmth: 0.15 },
+  dreamy: { label: 'Dreamy', speed: 0.7, intensity: 1.25, brightness: 1.05, warmth: -0.5 },
+  night: { label: 'Late night', speed: 0.5, intensity: 0.7, brightness: 0.62, warmth: -0.1 },
+};
+const WARM = [255, 140, 60], COOL = [70, 140, 255];
+
 export const GROUPS = [['cover', 'Album cover'], ['ambient', 'Ambient'], ['interactive', 'Interactive']];
 
 /** A "look" = a style plus how it's tuned. */
@@ -544,6 +555,7 @@ export class Visualizer {
     this.albumPalette = DEFAULT_PALETTE;
     this.palette = DEFAULT_PALETTE.map((c) => [...c]);
     this.target = DEFAULT_PALETTE;
+    this.mood = { ...NEUTRAL_MOOD };
     this.playing = !!mini;
     this.energy = mini ? 1 : 0.3;
     this.t = Math.random() * 100;
@@ -564,8 +576,22 @@ export class Visualizer {
   }
 
   get style() { return STYLES[this.look.style] || STYLES.drift; }
-  get speed() { return this.look.speed ?? 1; }
-  get intensity() { return this.look.intensity ?? 1; }
+  get speed() { return (this.look.speed ?? 1) * this.mood.speed; }
+  get intensity() { return (this.look.intensity ?? 1) * this.mood.intensity; }
+
+  setMood(m) {
+    this.mood = { ...NEUTRAL_MOOD, ...m };
+    this.retarget();
+    const b = this.mood.brightness;
+    this.canvas.style.filter = Math.abs(b - 1) < 0.01 ? '' : `brightness(${b}) saturate(${0.85 + b * 0.15})`;
+  }
+  /** Target colours = look colours (or album colours), tinted warmer/cooler by the mood. */
+  retarget() {
+    const base = Array.isArray(this.look.colors) ? this.look.colors.map(hexToRgb) : this.albumPalette;
+    const w = this.mood.warmth || 0;
+    const tint = w > 0 ? WARM : COOL, k = Math.abs(w) * 0.45;
+    this.target = base.map((c) => c.map((v, i) => v + (tint[i] - v) * k));
+  }
 
   resize() {
     const dpr = this.mini ? 1 : Math.min(devicePixelRatio || 1, 2);
@@ -581,12 +607,12 @@ export class Visualizer {
   setLook(look) {
     const styleChanged = !this.look || this.look.style !== look.style;
     this.look = { ...defaultLook(look.style), ...look };
-    this.target = Array.isArray(this.look.colors) ? this.look.colors.map(hexToRgb) : this.albumPalette;
+    this.retarget();
     if (styleChanged) { this.state = {}; if (this.w) this.resize(); }
   }
   setAlbumPalette(p) {
     this.albumPalette = p;
-    if (!Array.isArray(this.look.colors)) this.target = p;
+    this.retarget();
   }
   setPlaying(p) { this.playing = p; }
   setProgress(f) { this.progress = Math.max(0, Math.min(1, f || 0)); }

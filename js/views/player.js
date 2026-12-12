@@ -1,7 +1,7 @@
 import { h, clear, icon, fmtTime, artistNames, trackImage, sheet, toast, toastError, loading, trackRow, chips } from '../ui.js';
 import * as S from '../api.js';
 import { pref, setPref } from '../store.js';
-import { Visualizer, STYLES, GROUPS, defaultLook, extractPalette, rgbToHex } from '../visuals.js';
+import { Visualizer, STYLES, GROUPS, MOODS, NEUTRAL_MOOD, defaultLook, extractPalette, rgbToHex } from '../visuals.js';
 import * as L from '../looks.js';
 
 const deviceIcon = (type = '') => /smartphone|tablet/i.test(type) ? 'phone' : /computer/i.test(type) ? 'laptop' : 'speaker';
@@ -54,6 +54,7 @@ export function render(root) {
     h('div', { class: 'p-top p-fade' }, deviceBtn,
       h('div', { class: 'icons' },
         h('button', { class: 'p-icon', title: 'Up next', onclick: openQueue }, icon('queue')),
+        h('button', { class: 'p-icon', title: 'Mood mixer', onclick: () => toggleMixer() }, icon('sliders')),
         h('button', { class: 'p-icon', title: 'Looks', onclick: openLooks }, icon('palette')),
         h('a', { class: 'p-icon', href: '#/settings', title: 'Settings' }, icon('gear')))),
     h('div', { class: 'p-center' }, art),
@@ -64,6 +65,103 @@ export function render(root) {
   root.append(el);
 
   const vis = new Visualizer(canvas, { look });
+
+  // ---------- mood mixer ----------
+  // Equalizer-style faders that shape the visuals. Saved for everything, an artist or one song.
+  let mood = { ...NEUTRAL_MOOD };
+  let moodScope = 'all';
+  let mixerOpen = false;
+  const FADERS = [
+    ['speed', 'Speed', 0.2, 2.5, (v) => `${v.toFixed(1)}×`],
+    ['intensity', 'Energy', 0.3, 1.8, (v) => `${Math.round(v * 100)}%`],
+    ['brightness', 'Light', 0.5, 1.4, (v) => `${Math.round(v * 100)}%`],
+    ['warmth', 'Warmth', -1, 1, (v) => (Math.abs(v) < 0.08 ? 'Neutral' : v > 0 ? 'Warm' : 'Cool')],
+  ];
+  const faderSetters = {};
+  function fader([key, label, min, max, fmt]) {
+    const fillEl = h('i'), knobEl = h('b'), valEl = h('span', { class: 'fv' });
+    const track = h('div', { class: 'fader-track' }, fillEl, knobEl);
+    const set = (v) => {
+      const f = (v - min) / (max - min);
+      fillEl.style.height = `${f * 100}%`;
+      knobEl.style.bottom = `calc(${f * 100}% - 9px)`;
+      valEl.textContent = fmt(v);
+    };
+    const fromEvent = (e) => {
+      const r = track.getBoundingClientRect();
+      const f = Math.min(1, Math.max(0, 1 - (e.clientY - r.top) / r.height));
+      let v = min + f * (max - min);
+      if (key !== 'warmth' && Math.abs(v - 1) < (max - min) * 0.03) v = 1; // snap to normal
+      if (key === 'warmth' && Math.abs(v) < 0.06) v = 0;
+      setMoodValue(key, v);
+    };
+    let dragging = false;
+    track.addEventListener('pointerdown', (e) => { dragging = true; try { track.setPointerCapture(e.pointerId); } catch {} fromEvent(e); });
+    track.addEventListener('pointermove', (e) => dragging && fromEvent(e));
+    track.addEventListener('pointerup', () => { dragging = false; persistMood(); });
+    track.addEventListener('pointercancel', () => { dragging = false; });
+    track.addEventListener('dblclick', () => { setMoodValue(key, NEUTRAL_MOOD[key]); persistMood(); });
+    faderSetters[key] = set;
+    return h('div', { class: 'fader' }, valEl, track, h('label', {}, label));
+  }
+  const presetRow = h('div', { class: 'chips' });
+  const scopeRow = h('div', { class: 'chips' });
+  const scopeNote = h('span', { class: 'mixer-note' });
+  const mixer = h('div', { class: 'p-mixer', style: { display: 'none' } },
+    h('div', { class: 'row between' }, h('div', {}, h('strong', {}, 'Mood'), scopeNote), h('button', { class: 'p-icon', title: 'Close', onclick: () => toggleMixer(false) }, icon('x'))),
+    presetRow,
+    h('div', { class: 'faders' }, FADERS.map(fader)),
+    h('div', { class: 'mixer-save' }, h('span', {}, 'Save for'), scopeRow));
+  ['pointerdown', 'pointermove', 'pointerup'].forEach((t) => mixer.addEventListener(t, (e) => e.stopPropagation()));
+
+  const sameMood = (a, b) => ['speed', 'intensity', 'brightness', 'warmth'].every((k) => Math.abs((a[k] ?? 0) - (b[k] ?? 0)) < 0.02);
+  function drawMixer() {
+    for (const [key] of FADERS) faderSetters[key](mood[key]);
+    const presets = [['neutral', 'Normal', NEUTRAL_MOOD], ...Object.entries(MOODS).map(([k, m]) => [k, m.label, m])];
+    clear(presetRow, presets.map(([k, label, m]) => h('button', { class: `chip ${sameMood(m, mood) ? 'on' : ''}`, onclick: () => {
+      mood = { speed: m.speed, intensity: m.intensity, brightness: m.brightness, warmth: m.warmth };
+      vis.setMood(mood); persistMood(); drawMixer();
+    } }, label)));
+    const artistName = state?.item?.artists?.[0]?.name;
+    const scopes = [['all', 'Everything'], artistId && ['artist', artistName || 'This artist'], trackId && ['song', 'This song']].filter(Boolean);
+    clear(scopeRow, scopes.map(([k, label]) => h('button', { class: `chip ${moodScope === k ? 'on' : ''}`, onclick: () => {
+      if (moodScope === k && k !== 'all') { // tap again to stop saving it there
+        L.clearMood(k, k === 'song' ? trackId : artistId);
+        const next = L.moodFor(trackId, artistId);
+        mood = next.mood; moodScope = next.scope; vis.setMood(mood);
+        toast(`Mood no longer saved for ${k === 'song' ? 'this song' : label}`);
+      } else {
+        moodScope = k; persistMood();
+        toast(k === 'all' ? 'This is now your everyday mood' : `Mood saved for ${k === 'song' ? 'this song' : label}`);
+      }
+      drawMixer();
+    } }, label)));
+    scopeNote.textContent = moodScope === 'song' ? ' · this song' : moodScope === 'artist' ? ` · ${artistName || 'artist'}` : '';
+  }
+  function setMoodValue(key, v) {
+    mood = { ...mood, [key]: v };
+    vis.setMood(mood);
+    faderSetters[key](v);
+    presetRow.querySelectorAll('.chip').forEach((c) => c.classList.remove('on'));
+  }
+  function persistMood() {
+    L.saveMood(moodScope, moodScope === 'song' ? trackId : artistId, mood);
+    drawMixer();
+  }
+  function toggleMixer(force) {
+    mixerOpen = force ?? !mixerOpen;
+    mixer.style.display = mixerOpen ? '' : 'none';
+    if (mixerOpen) { drawMixer(); setUI(true); clearTimeout(uiTimer); } else scheduleHide();
+  }
+  function loadMoodForTrack() {
+    const m = L.moodFor(trackId, artistId);
+    mood = { ...NEUTRAL_MOOD, ...m.mood };
+    moodScope = m.scope;
+    vis.setMood(mood);
+    if (mixerOpen) drawMixer();
+  }
+  loadMoodForTrack();
+  el.append(mixer);
 
   // ---------- looks ----------
   const isInteractive = () => STYLES[look.style]?.group === 'interactive';
@@ -101,8 +199,8 @@ export function render(root) {
   }
   function scheduleHide() {
     clearTimeout(uiTimer);
-    if (look.controls === 'always') return setUI(true);
-    uiTimer = setTimeout(() => { if (state?.item && state.is_playing && look.controls !== 'always') setUI(false); }, 4000);
+    if (look.controls === 'always' || mixerOpen) return setUI(true);
+    uiTimer = setTimeout(() => { if (state?.item && state.is_playing && look.controls !== 'always' && !mixerOpen) setUI(false); }, 4000);
   }
   function showUI() { setUI(true); scheduleHide(); }
   layout.addEventListener('pointerdown', () => { if (el.classList.contains('ui')) scheduleHide(); });
@@ -145,7 +243,7 @@ export function render(root) {
       return dragFeedback(0, true);
     }
     if (gg.moved && dy < -70) return openLooks();
-    if (gg.moved && dy > 90 && look.controls !== 'always') return setUI(false);
+    if (gg.moved && dy > 90) { if (mixerOpen) return toggleMixer(false); if (look.controls !== 'always') return setUI(false); return; }
     if (!gg.moved && dt < 400) onTap(x, y);
   });
   stage.addEventListener('pointercancel', () => { g = null; dragFeedback(0, true); });
@@ -184,6 +282,7 @@ export function render(root) {
     else if (e.key === 'ArrowRight') swipe('next');
     else if (e.key === 'ArrowLeft') swipe('prev');
     else if (e.key.toLowerCase() === 'l') openLooks();
+    else if (e.key.toLowerCase() === 'm') toggleMixer();
   };
   document.addEventListener('keydown', onKey);
 
@@ -240,6 +339,7 @@ export function render(root) {
         const want = special || baseLook;
         if (want.id !== look.id || JSON.stringify(want) !== JSON.stringify(look)) applyLook(want);
       }
+      loadMoodForTrack();
       requestAnimationFrame(updateAnchor);
     }
     clear(btnPlay, icon(state.is_playing ? 'pause' : 'play'));

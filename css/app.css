@@ -251,6 +251,31 @@ body.immersive .tabbar { transform: translateY(100%); opacity: 0; pointer-events
 .p-idle > div { max-width: 360px; pointer-events: auto; }
 .p-idle h2 { font-size: 22px; }
 
+/* Mood mixer */
+.p-mixer {
+  position: absolute; left: 14px; right: 14px; bottom: calc(var(--safe-bottom) + 178px); z-index: 6;
+  max-width: 440px; margin: 0 auto; padding: 12px 14px 14px; border-radius: 22px;
+  background: rgba(16, 14, 26, .66); backdrop-filter: blur(22px) saturate(1.3); -webkit-backdrop-filter: blur(22px) saturate(1.3);
+  border: 1px solid rgba(255,255,255,.12); box-shadow: 0 20px 50px rgba(0,0,0,.35); animation: fade .18s; touch-action: none;
+}
+@media (max-width: 899px) { .player.ui .p-mixer { bottom: calc(var(--safe-bottom) + var(--tabbar-h) + 178px); } }
+.p-mixer strong { font-size: 15px; }
+.mixer-note { font-size: 12px; color: rgba(255,255,255,.6); }
+.p-mixer .chips { flex-wrap: nowrap; overflow-x: auto; margin: 6px -14px 0; padding: 2px 14px; scrollbar-width: none; }
+.p-mixer .chips::-webkit-scrollbar { display: none; }
+.p-mixer .chip { flex: none; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.12); color: rgba(255,255,255,.85); padding: 6px 12px; }
+.p-mixer .chip.on { background: white; color: #111; border-color: white; }
+.faders { display: flex; justify-content: space-around; margin: 14px 0 8px; }
+.fader { display: flex; flex-direction: column; align-items: center; gap: 7px; width: 66px; }
+.fader .fv { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: white; height: 14px; }
+.fader label { font-size: 10.5px; font-weight: 700; color: rgba(255,255,255,.6); text-transform: uppercase; letter-spacing: .07em; }
+.fader-track { position: relative; width: 34px; height: 120px; border-radius: 12px; background: rgba(255,255,255,.1); touch-action: none; cursor: ns-resize; }
+.fader-track i { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 12px; background: linear-gradient(0deg, var(--accent), var(--accent-2)); opacity: .9; }
+.fader-track b { position: absolute; left: -4px; right: -4px; height: 18px; border-radius: 9px; background: white; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.mixer-save { display: flex; align-items: center; gap: 10px; }
+.mixer-save > span { font-size: 11px; font-weight: 700; color: rgba(255,255,255,.55); text-transform: uppercase; letter-spacing: .07em; flex: none; }
+.mixer-save .chips { margin: 0 -14px 0 0; padding-left: 0; }
+
 /* Sheets (looks, devices, queue) */
 .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 160; background: var(--card); border-radius: 22px 22px 0 0; border-top: 1px solid var(--line); padding: 18px 18px calc(var(--safe-bottom) + 22px); max-height: 78vh; overflow: auto; animation: up .22s ease; }
 .sheet.glassy { background: rgba(22, 19, 33, .82); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); }

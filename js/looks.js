@@ -1,7 +1,7 @@
 // Saved player looks: built-in ones (one per style), your own custom ones,
 // and which look to use automatically for particular artists.
 import { pref, setPref } from './store.js';
-import { STYLES, defaultLook } from './visuals.js';
+import { STYLES, defaultLook, NEUTRAL_MOOD } from './visuals.js';
 
 export const builtinLooks = () => Object.keys(STYLES).map((s) => defaultLook(s));
 export const savedLooks = () => pref('looks', []);
@@ -32,4 +32,32 @@ export function setArtistLook(artistId, look) {
   const map = artistLooks();
   if (look) map[artistId] = look; else delete map[artistId];
   setPref('artistLooks', map);
+}
+
+// ---------- Moods (the mixer) ----------
+const MOODS_KEY = 'moods';
+const moodStore = () => ({ songs: {}, artists: {}, ...pref(MOODS_KEY, {}) });
+
+/** The mood to use for a song: song's own, else its artist's, else your everyday one. */
+export function moodFor(trackId, artistId) {
+  const m = moodStore();
+  if (trackId && m.songs[trackId]) return { mood: m.songs[trackId], scope: 'song' };
+  if (artistId && m.artists[artistId]) return { mood: m.artists[artistId], scope: 'artist' };
+  return { mood: pref('mood', NEUTRAL_MOOD), scope: 'all' };
+}
+export function saveMood(scope, id, mood) {
+  if (scope === 'all' || !id) return setPref('mood', mood);
+  const m = moodStore();
+  const bucket = scope === 'song' ? m.songs : m.artists;
+  delete bucket[id];
+  bucket[id] = mood;
+  const keys = Object.keys(bucket);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete bucket[k]; // keep the newest 500
+  setPref(MOODS_KEY, m);
+}
+export function clearMood(scope, id) {
+  if (scope === 'all') return setPref('mood', NEUTRAL_MOOD);
+  const m = moodStore();
+  delete (scope === 'song' ? m.songs : m.artists)[id];
+  setPref(MOODS_KEY, m);
 }
