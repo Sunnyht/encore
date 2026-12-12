@@ -45,6 +45,23 @@ export function render(root) {
   const btnNext = h('button', { title: 'Next', onclick: () => swipe('next') }, icon('next'));
   const btnRepeat = h('button', { class: 'small off', title: 'Repeat', onclick: cycleRepeat }, icon('repeat'));
   const deviceBtn = h('button', { class: 'p-device', onclick: openDevices }, icon('speaker'), h('span', {}, 'Devices'));
+  // Full screen (web). Phones added to the home screen are already full screen.
+  const docEl = document.documentElement;
+  const canFullscreen = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  const isFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+  const fsBtn = h('button', { class: 'p-icon', title: 'Full screen (F)', style: { display: canFullscreen ? '' : 'none' }, onclick: () => toggleFullscreen() }, icon('expand'));
+  function toggleFullscreen() {
+    if (!canFullscreen) return;
+    if (isFullscreen()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else (docEl.requestFullscreen || docEl.webkitRequestFullscreen).call(docEl)?.catch?.(() => {});
+  }
+  const onFs = () => {
+    document.body.classList.toggle('fullscreen', isFullscreen());
+    clear(fsBtn, icon(isFullscreen() ? 'shrink' : 'expand'));
+    fsBtn.title = isFullscreen() ? 'Exit full screen (F)' : 'Full screen (F)';
+  };
+  document.addEventListener('fullscreenchange', onFs);
+  document.addEventListener('webkitfullscreenchange', onFs);
   const idle = h('div', { class: 'p-idle', style: { display: 'none' } }, h('div', {},
     h('h2', {}, 'Nothing playing'),
     h('p', { class: 'sub', style: { color: 'rgba(255,255,255,.75)' } }, 'Start a song in Spotify on any device, or pick a device to play on.'),
@@ -57,6 +74,7 @@ export function render(root) {
         h('button', { class: 'p-icon', title: 'Up next', onclick: openQueue }, icon('queue')),
         h('button', { class: 'p-icon', title: 'Mood mixer', onclick: () => toggleMixer() }, icon('sliders')),
         h('button', { class: 'p-icon', title: 'Looks', onclick: openLooks }, icon('palette')),
+        fsBtn,
         h('a', { class: 'p-icon', href: '#/settings', title: 'Settings' }, icon('gear')))),
     h('div', { class: 'p-center' }, art),
     h('div', { class: 'p-bottom' }, info,
@@ -341,6 +359,7 @@ export function render(root) {
     else if (e.key === 'ArrowLeft') swipe('prev');
     else if (e.key.toLowerCase() === 'l') openLooks();
     else if (e.key.toLowerCase() === 'm') toggleMixer();
+    else if (e.key.toLowerCase() === 'f') toggleFullscreen();
   };
   document.addEventListener('keydown', onKey);
 
@@ -624,7 +643,10 @@ export function render(root) {
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVis);
       document.removeEventListener('keydown', onKey);
-      document.body.classList.remove('immersive');
+      document.body.classList.remove('immersive', 'fullscreen');
+      document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('webkitfullscreenchange', onFs);
+      if (isFullscreen()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
       ro.disconnect();
       vis.destroy();
     },
